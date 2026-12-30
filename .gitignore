@@ -1,5 +1,12 @@
 node_modules/
 data/
+dist/
 .env
 *.log
 .DS_Store
+
+# Firebase / Google service account — TUYỆT ĐỐI không commit khoá bí mật
+.firebase/
+*service-account*.json
+*serviceAccount*.json
+firebase-adminsdk*.json

@@ -1071,7 +1071,19 @@
     });
   }
 
+  function showDeployNotice() {
+    const el = $('deploy-notice');
+    if (!el) return;
+    if (API.isBackendConfigured()) {
+      el.classList.add('hidden');
+      return;
+    }
+    el.innerHTML = `${icon('warning', 16)} <span>Trang quản trị trên GitHub Pages <strong>chưa được cấu hình máy chủ game</strong> (<code>BACKEND_URL</code>). Vui lòng triển khai backend và build lại GitHub Pages (xem README).</span>`;
+    el.classList.remove('hidden');
+  }
+
   function init() {
+    showDeployNotice();
     bindEvents();
     bootstrap();
   }

@@ -1,0 +1,53 @@
+# Render Blueprint — backend Poker Arena (Docker + persistent disk cho SQLite)
+#
+# Cách dùng:
+#   1. Đẩy repo lên GitHub (đã có).
+#   2. Render Dashboard → New → Blueprint → chọn repo Thahv-code/Poker-web.
+#   3. Render đọc file này và hỏi các biến `sync: false` (ADMIN_PASSWORD, FIREBASE_DATABASE_URL).
+#   4. Sau khi tạo, thêm Secret File Service Account Firebase:
+#        Service → Environment → Secret Files → Add Secret File
+#        Filename: firebase-service-account.json
+#        Mount path: /etc/secrets/firebase-service-account.json
+#      (khớp với FIREBASE_SERVICE_ACCOUNT bên dưới)
+#   5. Copy URL công khai của service (dạng https://poker-arena-api.onrender.com),
+#      đặt làm biến BACKEND_URL của GitHub Actions (xem README mục triển khai).
+#
+# Lưu ý: persistent disk yêu cầu instance trả phí (plan starter trở lên). Nếu dùng free
+# không có disk, dữ liệu SQLite sẽ mất mỗi lần deploy/ngủ đông — không khuyến khích.
+
+services:
+  - type: web
+    name: poker-arena-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATA_DIR
+        value: /data
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ADMIN_USERNAME
+        value: admin
+      - key: ADMIN_EMAIL
+        value: admin@poker.local
+      - key: ADMIN_DISPLAY_NAME
+        value: Quản trị viên
+      - key: ADMIN_PASSWORD
+        sync: false
+      # Origin của GitHub Pages — backend chỉ chấp nhận CORS từ đây (và localhost)
+      - key: CORS_ORIGINS
+        value: https://thahv-code.github.io
+      # Realtime Database: dán URL trong Firebase Console → Realtime Database → Data (dạng
+      # https://poker-web-fac8b-default-rtdb.<region>.firebasedatabase.app hoặc ...firebaseio.com)
+      - key: FIREBASE_DATABASE_URL
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT
+        value: /etc/secrets/firebase-service-account.json
+    disk:
+      name: poker-data
+      mountPath: /data
+      sizeGB: 1

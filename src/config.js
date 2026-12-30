@@ -43,6 +43,16 @@ function toInt(value, fallback) {
   return Number.isFinite(n) ? n : fallback;
 }
 
+/** Danh sách origin được phép gọi API/Socket.IO (CORS). Mặc định gồm localhost + GitHub Pages. */
+function parseOrigins(raw) {
+  const defaults = ['http://localhost:3000', 'http://127.0.0.1:3000', 'https://thahv-code.github.io'];
+  const list = String(raw || '')
+    .split(',')
+    .map((s) => s.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  return Array.from(new Set([...defaults, ...list]));
+}
+
 const config = {
   ROOT_DIR,
   DATA_DIR,
@@ -66,6 +76,10 @@ const config = {
   ADMIN_EMAIL: process.env.ADMIN_EMAIL || 'admin@poker.local',
   ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || '',
   ADMIN_DISPLAY_NAME: process.env.ADMIN_DISPLAY_NAME || 'Quản trị viên',
+  // CORS: các origin của frontend tĩnh (GitHub Pages) được phép gọi backend
+  CORS_ORIGINS: parseOrigins(process.env.CORS_ORIGINS),
+  // Firebase Realtime Database (server ghi bằng Admin SDK, client chỉ đọc)
+  FIREBASE_DATABASE_URL: (process.env.FIREBASE_DATABASE_URL || '').trim(),
 };
 
 module.exports = config;

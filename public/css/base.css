@@ -887,3 +887,92 @@ body.four-color .playing-card.suit-s { color: #1b2430; }
     transition-duration: 0.001ms !important;
   }
 }
+
+/* ==========================================================================
+   Firebase Realtime Database pill + thông báo triển khai GitHub Pages
+   ========================================================================== */
+
+.rtdb-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.24);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex: none;
+  cursor: default;
+}
+
+.rtdb-pill .rtdb-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted-2);
+  flex: none;
+}
+
+.rtdb-pill.is-live {
+  color: var(--green-strong);
+  border-color: rgba(47, 196, 147, 0.35);
+  background: rgba(47, 196, 147, 0.1);
+}
+
+.rtdb-pill.is-live .rtdb-dot {
+  background: var(--green-strong);
+  box-shadow: 0 0 0 3px rgba(47, 196, 147, 0.18);
+  animation: rtdbPulse 1.8s ease-in-out infinite;
+}
+
+.rtdb-pill.is-connecting {
+  color: var(--gold-strong);
+  border-color: rgba(232, 184, 92, 0.3);
+}
+
+.rtdb-pill.is-connecting .rtdb-dot {
+  background: var(--gold);
+}
+
+@keyframes rtdbPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+.deploy-notice {
+  position: relative;
+  z-index: 60;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 18px;
+  background: rgba(120, 70, 10, 0.96);
+  border-bottom: 1px solid rgba(232, 184, 92, 0.5);
+  color: #ffe6b8;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.deploy-notice svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.deploy-notice code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.3);
+  font-size: 11.5px;
+}
+
+@media (max-width: 720px) {
+  .rtdb-pill .rtdb-text {
+    display: none;
+  }
+  .rtdb-pill {
+    padding: 5px 7px;
+  }
+}

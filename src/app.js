@@ -3,10 +3,12 @@
 const http = require('node:http');
 const path = require('node:path');
 const express = require('express');
+const cors = require('cors');
 const { Server } = require('socket.io');
 
 const config = require('./config');
 const { AppError } = require('./errors');
+const { createRealtimeSync } = require('./realtime');
 const { RoomManager } = require('./rooms');
 const { registerSocketHandlers } = require('./sockets');
 const authRoutes = require('./routes/auth');
@@ -20,6 +22,21 @@ function createApplication() {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+
+  // CORS: cho phép frontend tĩnh (GitHub Pages) gọi REST API từ origin khác.
+  // Token gửi qua header Authorization (không dùng cookie) nên không cần credentials.
+  const corsOrigin = (origin, callback) => {
+    if (!origin || config.CORS_ORIGINS.includes(origin)) return callback(null, true);
+    return callback(null, false);
+  };
+  app.use(
+    cors({
+      origin: corsOrigin,
+      methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization'],
+      maxAge: 86400,
+    })
+  );
 
   // Header bảo mật cơ bản + CSP (không cho phép script lạ)
   app.use((req, res, next) => {
@@ -37,8 +54,8 @@ function createApplication() {
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
         "font-src 'self' https://fonts.gstatic.com data:",
         "img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com",
-        // Firebase Analytics / Installations / (dự phòng) Auth, Firestore
-        "connect-src 'self' ws: wss: https://*.googleapis.com https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com https://firebaselogging-pa.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com",
+        // Firebase Analytics / Installations / Realtime Database (đọc) / (dự phòng) Firestore
+        "connect-src 'self' ws: wss: https://*.googleapis.com https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com https://firebaselogging-pa.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebasedatabase.app wss://*.firebasedatabase.app https://*.firebaseapp.com",
         "object-src 'none'",
         "base-uri 'self'",
         "frame-ancestors 'none'",
@@ -51,18 +68,31 @@ function createApplication() {
 
   const server = http.createServer(app);
   const io = new Server(server, {
-    cors: { origin: false },
+    cors: { origin: corsOrigin, methods: ['GET', 'POST'] },
     pingInterval: 20000,
     pingTimeout: 25000,
     maxHttpBufferSize: 1e5,
   });
 
-  const roomManager = new RoomManager(io);
+  // Đồng bộ công khai lên Firebase Realtime Database (no-op nếu chưa cấu hình)
+  const realtime = createRealtimeSync();
+  const roomManager = new RoomManager(io, { realtime });
   registerSocketHandlers(io, roomManager);
+  if (realtime.enabled) realtime.syncAll(roomManager);
 
   // API công khai
   app.get('/api/health', (req, res) => {
     res.json({ ok: true, name: 'Poker Arena', time: new Date().toISOString() });
+  });
+
+  // Cấu hình công khai cho frontend (không chứa bí mật)
+  app.get('/api/config', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      name: 'Poker Arena',
+      rtdbEnabled: realtime.enabled,
+      rtdbUrl: realtime.enabled ? realtime.databaseUrl : null,
+    });
   });
 
   app.use('/api/auth', authRoutes);
@@ -111,7 +141,7 @@ function createApplication() {
     return res.status(500).json({ error: 'Đã xảy ra lỗi máy chủ. Vui lòng thử lại.' });
   });
 
-  return { app, server, io, roomManager };
+  return { app, server, io, roomManager, realtime };
 }
 
 module.exports = { createApplication };

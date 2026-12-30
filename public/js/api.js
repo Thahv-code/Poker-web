@@ -7,6 +7,25 @@
   const TOKEN_KEY = 'poker_token';
   const USER_KEY = 'poker_user';
 
+  // ---------------------------------------------------------------------------
+  // Cấu hình backend (hỗ trợ cả same-origin lẫn GitHub Pages trỏ tới backend riêng)
+  // ---------------------------------------------------------------------------
+  const runtimeConfig = window.POKER_CONFIG || {};
+  /** URL backend, ví dụ https://poker-api.onrender.com (rỗng = cùng origin). */
+  const API_BASE = String(runtimeConfig.apiBase || '').trim().replace(/\/+$/, '');
+  /** Trang đang chạy trên GitHub Pages (chỉ phục vụ file tĩnh, không có /api). */
+  const IS_STATIC_HOST = /\.github\.io$/i.test(window.location.hostname);
+
+  /** false khi đang ở GitHub Pages mà chưa cấu hình apiBase. */
+  function isBackendConfigured() {
+    return Boolean(API_BASE) || !IS_STATIC_HOST;
+  }
+
+  function resolveUrl(path) {
+    if (/^https?:\/\//i.test(path)) return path;
+    return API_BASE ? `${API_BASE}${path}` : path;
+  }
+
   function readToken() {
     try {
       return localStorage.getItem(TOKEN_KEY) || '';
@@ -51,9 +70,17 @@
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (auth && token) headers.Authorization = `Bearer ${token}`;
 
+    if (!isBackendConfigured()) {
+      const cfgErr = new Error(
+        'Bản GitHub Pages chưa được cấu hình máy chủ game (BACKEND_URL). Vui lòng làm theo hướng dẫn triển khai trong README.'
+      );
+      cfgErr.code = 'BACKEND_NOT_CONFIGURED';
+      throw cfgErr;
+    }
+
     let res;
     try {
-      res = await fetch(path, {
+      res = await fetch(resolveUrl(path), {
         method,
         headers,
         body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -94,6 +121,9 @@
     post: (path, body, options) => request(path, { ...options, method: 'POST', body }),
     patch: (path, body, options) => request(path, { ...options, method: 'PATCH', body }),
     delete: (path, options) => request(path, { ...options, method: 'DELETE' }),
+    baseUrl: API_BASE,
+    isBackendConfigured,
+    resolveUrl,
     setToken,
     getToken: () => token,
     saveUser,

@@ -20,6 +20,10 @@ process.env.TURN_TIME_MS = '5000';
 process.env.DISCONNECT_GRACE_MS = '400';
 process.env.NEXT_HAND_DELAY_MS = '900';
 process.env.START_DELAY_MS = '60';
+// Không ghi dữ liệu kiểm thử lên Firebase Realtime Database thật (kể cả khi .env đã cấu hình)
+process.env.FIREBASE_DATABASE_URL = '';
+process.env.FIREBASE_SERVICE_ACCOUNT = '';
+process.env.FIREBASE_SERVICE_ACCOUNT_JSON = '';
 
 const config = require('../src/config');
 const { createApplication } = require('../src/app');
@@ -621,4 +625,42 @@ test('admin khóa / mở khóa, reset mật khẩu và vô hiệu hóa phiên c�
   const rooms = await api('GET', '/api/admin/rooms', undefined, adminToken);
   assert.equal(rooms.status, 200);
   assert.ok(rooms.data.rooms.length >= 2);
+});
+
+test('cấu hình công khai /api/config và CORS cho GitHub Pages', async () => {
+  // /api/config không cần đăng nhập, không lộ bí mật
+  const cfg = await api('GET', '/api/config');
+  assert.equal(cfg.status, 200);
+  assert.equal(cfg.data.name, 'Poker Arena');
+  assert.equal(typeof cfg.data.rtdbEnabled, 'boolean');
+  assert.equal(cfg.data.rtdbUrl, null); // test không cấu hình RTDB
+  assert.equal(cfg.data.JWT_SECRET, undefined);
+
+  // Origin GitHub Pages được phép
+  const allowed = await fetch(baseUrl + '/api/config', {
+    headers: { Origin: 'https://thahv-code.github.io' },
+  });
+  assert.equal(allowed.status, 200);
+  assert.equal(allowed.headers.get('access-control-allow-origin'), 'https://thahv-code.github.io');
+
+  // Origin lạ không nhận được header CORS
+  const blocked = await fetch(baseUrl + '/api/config', {
+    headers: { Origin: 'https://evil.example' },
+  });
+  assert.equal(blocked.headers.get('access-control-allow-origin'), null);
+
+  // Preflight cho Authorization + JSON
+  const preflight = await fetch(baseUrl + '/api/auth/login', {
+    method: 'OPTIONS',
+    headers: {
+      Origin: 'https://thahv-code.github.io',
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'content-type,authorization',
+    },
+  });
+  assert.ok(preflight.status === 204 || preflight.status === 200);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), 'https://thahv-code.github.io');
+  const allowHeaders = (preflight.headers.get('access-control-allow-headers') || '').toLowerCase();
+  assert.ok(allowHeaders.includes('authorization'));
+  assert.ok(allowHeaders.includes('content-type'));
 });

@@ -60,6 +60,172 @@
   }
 
   // ===========================================================================
+  // Firebase Realtime Database (chỉ ĐỌC bản sao công khai do server ghi)
+  // - Sảnh chờ: danh sách bàn lấy từ node `lobby`
+  // - Bàn chơi: theo dõi `poker_rooms/{id}` để hiển thị trạng thái đồng bộ trực tiếp
+  // - Socket.IO vẫn là kênh điều khiển chính; RTDB lỗi/không có cấu hình → bỏ qua
+  // ===========================================================================
+
+  const rtdb = {
+    available: false,
+    lobbyLive: false,
+    roomLive: false,
+    lastUpdate: 0,
+    roomId: null,
+    lobbyUnsub: null,
+    roomUnsub: null,
+  };
+
+  function hasRtdb() {
+    return Boolean(rtdb.available && window.FirebaseClient && window.FirebaseClient.isRealtimeReady());
+  }
+
+  function updateRtdbPills() {
+    const pills = document.querySelectorAll('.js-rtdb-pill');
+    if (!pills.length) return;
+    let stateName = 'off';
+    let label = '';
+    let title = '';
+    if (hasRtdb()) {
+      if (state.view === 'table') {
+        if (rtdb.roomLive && rtdb.roomId === (state.currentRoom && Number(state.currentRoom.id))) {
+          stateName = 'live';
+          label = 'RTDB trực tiếp';
+          const t = new Date(rtdb.lastUpdate || Date.now());
+          title = `Bản sao công khai trên Firebase Realtime Database đang cập nhật trực tiếp (lần cuối ${t.toLocaleTimeString('vi-VN')}).`;
+        } else {
+          stateName = 'connecting';
+          label = 'RTDB…';
+          title = 'Đang kết nối Firebase Realtime Database…';
+        }
+      } else if (state.view === 'lobby') {
+        if (rtdb.lobbyLive) {
+          stateName = 'live';
+          label = 'RTDB trực tiếp';
+          title = 'Danh sách bàn được đồng bộ trực tiếp từ Firebase Realtime Database.';
+        } else {
+          stateName = 'connecting';
+          label = 'RTDB…';
+          title = 'Đang kết nối Firebase Realtime Database…';
+        }
+      }
+    }
+    pills.forEach((el) => {
+      el.classList.toggle('hidden', stateName === 'off');
+      el.classList.toggle('is-live', stateName === 'live');
+      el.classList.toggle('is-connecting', stateName === 'connecting');
+      el.title = title;
+      if (stateName !== 'off') el.innerHTML = `<span class="rtdb-dot"></span><span class="rtdb-text">${label}</span>`;
+    });
+  }
+
+  /** Lấy cấu hình công khai từ backend rồi mở kết nối đọc RTDB (nếu server đã cấu hình). */
+  function initRealtime() {
+    if (!window.FirebaseClient || typeof window.FirebaseClient.initRealtime !== 'function') return;
+    if (!API.isBackendConfigured()) return;
+    API.get('/api/config', { auth: false })
+      .then((cfg) => {
+        if (!cfg || !cfg.rtdbUrl) return;
+        if (window.FirebaseClient.initRealtime(cfg.rtdbUrl)) {
+          rtdb.available = true;
+          if (state.view === 'lobby') subscribeLobbyRealtime();
+          else if (state.view === 'table' && state.currentRoom) subscribeRoomRealtime(state.currentRoom.id);
+        }
+        updateRtdbPills();
+      })
+      .catch(() => {
+        // Backend chưa bật RTDB hoặc chưa kết nối được — game vẫn chạy bằng Socket.IO
+      });
+  }
+
+  function unsubscribeLobbyRealtime() {
+    if (rtdb.lobbyUnsub) {
+      try { rtdb.lobbyUnsub(); } catch (_) { /* bỏ qua */ }
+    }
+    rtdb.lobbyUnsub = null;
+    rtdb.lobbyLive = false;
+  }
+
+  function subscribeLobbyRealtime() {
+    unsubscribeLobbyRealtime();
+    if (!hasRtdb() || state.view !== 'lobby') {
+      updateRtdbPills();
+      return;
+    }
+    rtdb.lobbyUnsub = window.FirebaseClient.subscribeLobby(
+      (data) => {
+        if (!data || typeof data !== 'object' || !data.rooms || typeof data.rooms !== 'object') return;
+        rtdb.lobbyLive = true;
+        const rooms = Object.keys(data.rooms)
+          .map((k) => data.rooms[k])
+          .filter((r) => r && r.id !== undefined)
+          .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+        if (state.view === 'lobby') {
+          state.rooms = rooms;
+          if (state.lobbyTab === 'rooms') renderRoomGrid();
+        }
+        updateRtdbPills();
+      },
+      () => {
+        rtdb.lobbyLive = false;
+        updateRtdbPills();
+      }
+    );
+    updateRtdbPills();
+  }
+
+  function unsubscribeRoomRealtime() {
+    if (rtdb.roomUnsub) {
+      try { rtdb.roomUnsub(); } catch (_) { /* bỏ qua */ }
+    }
+    rtdb.roomUnsub = null;
+    rtdb.roomLive = false;
+    rtdb.roomId = null;
+    rtdb.lastUpdate = 0;
+    state.rtdbRoom = null;
+    updateRtdbPills();
+  }
+
+  function subscribeRoomRealtime(roomId) {
+    unsubscribeRoomRealtime();
+    if (!hasRtdb() || roomId === undefined || roomId === null) {
+      updateRtdbPills();
+      return;
+    }
+    rtdb.roomId = Number(roomId);
+    rtdb.roomUnsub = window.FirebaseClient.subscribeRoom(
+      roomId,
+      (data) => {
+        if (!data || typeof data !== 'object') return;
+        if (!state.currentRoom || Number(state.currentRoom.id) !== Number(roomId)) return;
+        rtdb.roomLive = true;
+        rtdb.lastUpdate = Date.now();
+        state.rtdbRoom = data;
+        updateRtdbPills();
+        updateConnBanner();
+      },
+      () => {
+        rtdb.roomLive = false;
+        updateRtdbPills();
+        updateConnBanner();
+      }
+    );
+    updateRtdbPills();
+  }
+
+  /** Hiển thị thông báo nếu đang chạy bản tĩnh GitHub Pages nhưng chưa có URL backend. */
+  function showDeployNotice() {
+    const el = $('deploy-notice');
+    if (!el) return;
+    if (API.isBackendConfigured()) {
+      el.classList.add('hidden');
+      return;
+    }
+    el.innerHTML = `${icon('warning', 16)} <span>Đây là bản giao diện tĩnh trên GitHub Pages và <strong>chưa được cấu hình máy chủ game</strong> (<code>BACKEND_URL</code>). Đăng nhập và chơi sẽ chưa hoạt động cho tới khi backend được triển khai và GitHub Pages được build lại (xem README mục triển khai).</span>`;
+    el.classList.remove('hidden');
+  }
+
+  // ===========================================================================
   // Tiện ích chung
   // ===========================================================================
 
@@ -72,6 +238,7 @@
     document.body.classList.toggle('in-auth', view === 'auth');
     if (view !== 'lobby') toggleUserMenu(false);
     updateConnBanner();
+    updateRtdbPills();
     if (changed) track('screen_view', { screen_name: view });
   }
 
@@ -136,14 +303,17 @@
       return;
     }
 
-    const socket = window.io({
+    const socketOptions = {
       auth: { token: API.getToken() },
       transports: ['websocket', 'polling'],
       reconnection: true,
       reconnectionAttempts: Infinity,
       reconnectionDelay: 700,
       reconnectionDelayMax: 5000,
-    });
+    };
+    // Trên GitHub Pages: socketUrl là URL backend riêng; cùng origin thì để trống
+    const socketUrl = String((window.POKER_CONFIG && window.POKER_CONFIG.socketUrl) || '').trim().replace(/\/+$/, '');
+    const socket = socketUrl ? window.io(socketUrl, socketOptions) : window.io(socketOptions);
     state.socket = socket;
 
     socket.on('connect', () => {
@@ -215,7 +385,8 @@
     const show = state.view === 'table' && !state.socketConnected;
     banner.classList.toggle('hidden', !show);
     if (show) {
-      banner.innerHTML = `${icon('refresh', 14)} Mất kết nối — đang thử kết nối lại...`;
+      const rtdbLive = hasRtdb() && rtdb.roomLive && state.rtdbRoom;
+      banner.innerHTML = `${icon('refresh', 14)} Mất kết nối — đang thử kết nối lại...${rtdbLive ? ' · Bản đồng bộ RTDB vẫn trực tiếp' : ''}`;
     }
   }
 
@@ -250,11 +421,13 @@
       PokerTable.setChat(res.chat);
     } else if (res && res.code === 'ROOM_NOT_FOUND') {
       PokerTable.close();
+      unsubscribeRoomRealtime();
       state.currentRoom = null;
       state.currentRoomPassword = null;
       setView('lobby');
       renderHeader();
       renderLobby();
+      subscribeLobbyRealtime();
       refreshRooms(true);
       UI.toast('Phòng chơi không còn tồn tại.', 'error');
     }
@@ -371,6 +544,8 @@
   function logout(message) {
     if (state.user) track('logout');
     identify(null);
+    unsubscribeLobbyRealtime();
+    unsubscribeRoomRealtime();
     disconnectSocket();
     PokerTable.close();
     API.clearSession();
@@ -457,6 +632,7 @@
           .join('')}
       </nav>
       <div class="header-spacer"></div>
+      <span class="rtdb-pill js-rtdb-pill hidden" role="status"></span>
       <div class="balance-pill" title="Số dư chip khả dụng của bạn">${CHIP_ICON}<small>SỐ DƯ</small><span data-balance>${fmt(u.balance)}</span></div>
       <button type="button" class="user-menu-btn" data-action="toggle-user-menu" aria-haspopup="true" aria-expanded="false" aria-label="Mở menu người dùng">
         <span class="avatar avatar-sm">${esc(u.avatar || '♠')}</span>
@@ -471,12 +647,13 @@
             <span>@${esc(u.username)} · ${u.role === 'admin' ? 'Quản trị viên' : 'Người chơi'}</span>
           </div>
         </div>
-        ${u.role === 'admin' ? `<a class="user-menu-item admin-link" href="/admin" role="menuitem">${icon('shield', 16)} Trang quản trị</a>` : ''}
+        ${u.role === 'admin' ? `<a class="user-menu-item admin-link" href="admin.html" role="menuitem">${icon('shield', 16)} Trang quản trị</a>` : ''}
         <button type="button" class="user-menu-item" data-action="menu-profile" role="menuitem">${icon('user', 16)} Hồ sơ cá nhân</button>
         <button type="button" class="user-menu-item" data-action="menu-password" role="menuitem">${icon('key', 16)} Đổi mật khẩu</button>
         <button type="button" class="user-menu-item danger" data-action="menu-logout" role="menuitem">${icon('logout', 16)} Đăng xuất</button>
       </div>
     `;
+    updateRtdbPills();
   }
 
   function toggleUserMenu(force) {
@@ -493,12 +670,14 @@
   // ===========================================================================
 
   function enterLobby() {
+    unsubscribeRoomRealtime();
     setView('lobby');
     renderHeader();
     renderLobby();
     refreshRooms(true);
     refreshMe();
     connectSocket();
+    subscribeLobbyRealtime();
   }
 
   function setLobbyTab(tab) {
@@ -842,6 +1021,8 @@
     $('table-view').classList.remove('side-open');
     setView('table');
     PokerTable.open(res.state, res.chat);
+    unsubscribeLobbyRealtime();
+    subscribeRoomRealtime(res.state.id);
     loadHandHistory();
     track('join_room', {
       room_id: room.id,
@@ -916,9 +1097,11 @@
   async function leaveTable() {
     const s = state.currentRoom;
     if (!s) {
+      unsubscribeRoomRealtime();
       setView('lobby');
       renderHeader();
       renderLobby();
+      subscribeLobbyRealtime();
       return;
     }
     const seat = PokerTable.mySeat();
@@ -938,6 +1121,7 @@
 
     const res = await emitAck('room:leave', {});
     PokerTable.close();
+    unsubscribeRoomRealtime();
     state.currentRoom = null;
     state.currentRoomPassword = null;
     state.history = [];
@@ -945,6 +1129,7 @@
     setView('lobby');
     renderHeader();
     renderLobby();
+    subscribeLobbyRealtime();
     refreshRooms(true);
     refreshMe();
     if (res && res.ok && res.pending) {
@@ -1541,6 +1726,8 @@
     });
     PokerTable.init();
     bindEvents();
+    showDeployNotice();
+    initRealtime();
     restoreSession();
   }
 
@@ -1553,6 +1740,7 @@
     showBuyIn,
     copyRoomId,
     toggleFourColor,
+    refreshRtdbPill: updateRtdbPills,
     getState: () => state,
     toast: UI.toast,
   };

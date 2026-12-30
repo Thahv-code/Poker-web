@@ -253,6 +253,8 @@ class Room {
         socket.emit('room:state', this.serializeFor(userId));
       }
     }
+    // Bản sao công khai (read-only) trên Firebase Realtime Database
+    if (this.manager.realtime) this.manager.realtime.syncRoom(this);
   }
 
   pushChat(message) {
@@ -268,6 +270,7 @@ class Room {
     this.chat.push(msg);
     if (this.chat.length > MAX_CHAT_HISTORY) this.chat.splice(0, this.chat.length - MAX_CHAT_HISTORY);
     this.manager.io.to(this.channel).emit('room:chat', msg);
+    if (this.manager.realtime) this.manager.realtime.syncRoom(this);
     return msg;
   }
 
@@ -719,12 +722,14 @@ class Room {
 }
 
 class RoomManager {
-  constructor(io) {
+  constructor(io, options = {}) {
     this.io = io;
     /** @type {Map<number, Room>} */
     this.rooms = new Map();
     /** @type {Map<number, number>} userId → số socket đang online */
     this.presence = new Map();
+    /** Đồng bộ read-only lên Firebase Realtime Database (có thể null/disabled) */
+    this.realtime = options.realtime || null;
     this._loadRooms();
   }
 
@@ -762,7 +767,9 @@ class RoomManager {
   }
 
   broadcastLobby() {
-    this.io.emit('lobby:update', this.listRooms());
+    const rooms = this.listRooms();
+    this.io.emit('lobby:update', rooms);
+    if (this.realtime) this.realtime.syncLobby(rooms);
   }
 
   // ----- Hiện diện online -----
@@ -880,6 +887,7 @@ class RoomManager {
 
   destroy() {
     for (const room of this.rooms.values()) room.destroy();
+    if (this.realtime) this.realtime.shutdown();
   }
 }
 

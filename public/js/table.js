@@ -161,11 +161,13 @@
         <span>Blinds ${fmt(s.smallBlind)}/${fmt(s.bigBlind)} · ${s.isPrivate ? 'Riêng tư' : 'Công khai'} · Mã #${s.id}</span>
       </div>
       <div class="th-spacer"></div>
+      <span class="rtdb-pill js-rtdb-pill hidden" role="status"></span>
       <button type="button" class="icon-btn" data-action="copy-room" title="Sao chép mã phòng" aria-label="Sao chép mã phòng">${icon('copy', 16)}</button>
       <div class="th-balance" title="Số dư chip khả dụng của bạn"><span class="chip-icon">₵</span><small>Số dư</small><span data-balance>${fmt(s.me.balance)}</span></div>
       <button type="button" class="icon-btn ${fourColor ? 'is-active' : ''}" data-action="toggle-fourcolor" title="Bật/tắt bộ bài 4 màu" aria-label="Bộ bài 4 màu">${icon('settings', 17)}</button>
       <button type="button" class="icon-btn side-toggle" data-action="toggle-side" title="Chat &amp; lịch sử" aria-label="Chat và lịch sử">${icon('chat', 17)}</button>
     `;
+    if (window.App && typeof window.App.refreshRtdbPill === 'function') window.App.refreshRtdbPill();
   }
 
   // ---------------------------------------------------------------------------

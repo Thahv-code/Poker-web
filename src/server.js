@@ -38,13 +38,15 @@ async function ensureAdminFromEnv() {
 async function main() {
   await ensureAdminFromEnv();
 
-  const { server, roomManager, io } = createApplication();
+  const { server, roomManager, io, realtime } = createApplication();
 
   server.listen(config.PORT, config.HOST, () => {
     console.log('♠ Poker Arena đã khởi động');
     console.log(`   Local   : http://localhost:${config.PORT}`);
     console.log(`   Admin   : http://localhost:${config.PORT}/admin`);
     console.log(`   DB      : ${config.DB_PATH}`);
+    console.log(`   RTDB    : ${realtime.enabled ? realtime.databaseUrl + ' (server ghi, client đọc)' : 'chưa cấu hình (bỏ qua)'}`);
+    console.log(`   CORS    : ${config.CORS_ORIGINS.join(', ')}`);
     if (config.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
       console.warn('   ⚠️  Production nên đặt JWT_SECRET cố định trong biến môi trường.');
     }
