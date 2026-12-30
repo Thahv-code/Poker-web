@@ -1,0 +1,38 @@
+{
+  "name": "poker-arena-vn",
+  "version": "1.0.0",
+  "description": "Poker Texas Hold'em multiplayer thời gian thực — Node.js, Socket.IO, SQLite",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "build:firebase": "esbuild src-client/firebase-client.js --bundle --minify --format=iife --target=es2020 --legal-comments=eof --outfile=public/vendor/firebase.bundle.js --log-level=warning",
+    "seed:admin": "node src/seed-admin.js",
+    "test": "node --test tests/"
+  },
+  "keywords": [
+    "poker",
+    "texas-holdem",
+    "socket.io",
+    "multiplayer",
+    "game"
+  ],
+  "author": "",
+  "license": "MIT",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1",
+    "firebase": "^13.5.1",
+    "jsonwebtoken": "^9.0.3",
+    "socket.io": "^4.8.3"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "socket.io-client": "^4.8.3"
+  }
+}

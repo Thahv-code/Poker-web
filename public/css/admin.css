@@ -1,0 +1,813 @@
+/* ==========================================================================
+   Poker Arena — Admin Panel (dùng chung biến màu & thành phần với base.css)
+   ========================================================================== */
+
+body.admin-body {
+  height: auto;
+  min-height: 100vh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  background:
+    radial-gradient(900px 500px at 10% -5%, rgba(23, 102, 75, 0.32), transparent 65%),
+    radial-gradient(700px 460px at 96% 0%, rgba(232, 184, 92, 0.08), transparent 60%),
+    linear-gradient(180deg, #06130e 0%, #040d09 100%);
+}
+
+/* ------------------------------ Login ------------------------------ */
+
+.admin-login {
+  position: relative;
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 26px 16px;
+  overflow: hidden;
+}
+
+.admin-login-glow {
+  position: absolute;
+  width: 460px;
+  height: 460px;
+  border-radius: 50%;
+  background: #17664b;
+  filter: blur(110px);
+  opacity: 0.4;
+  top: -160px;
+  left: -120px;
+  pointer-events: none;
+}
+
+.admin-login-card {
+  position: relative;
+  z-index: 1;
+  width: min(440px, 100%);
+  padding: 32px 30px 26px;
+  border-radius: 24px;
+  background: linear-gradient(180deg, rgba(16, 43, 32, 0.96), rgba(8, 25, 18, 0.98));
+  border: 1px solid rgba(232, 184, 92, 0.22);
+  box-shadow: var(--shadow-lg);
+}
+
+.admin-login-card h1 {
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  margin-top: 2px;
+}
+
+.admin-login-desc {
+  margin: 8px 0 18px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.admin-login-desc strong {
+  color: var(--gold-strong);
+}
+
+.admin-login-foot {
+  margin-top: 14px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--muted-2);
+  line-height: 1.55;
+}
+
+/* ------------------------------ Header ------------------------------ */
+
+.admin-header {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 58px;
+  padding: 8px 22px;
+  background: rgba(6, 19, 14, 0.94);
+  border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(12px);
+  flex-wrap: wrap;
+}
+
+.admin-header .brand {
+  gap: 9px;
+}
+
+.admin-header .brand-mark {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+
+.admin-header .brand-text strong {
+  font-size: 14.5px;
+}
+
+.admin-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--gold-soft);
+  border: 1px solid rgba(232, 184, 92, 0.4);
+  color: var(--gold-strong);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+}
+
+.admin-sync {
+  font-size: 11.5px;
+  color: var(--muted-2);
+  white-space: nowrap;
+}
+
+.admin-user {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+/* ------------------------------ Main ------------------------------ */
+
+.admin-main {
+  width: 100%;
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 22px 22px 50px;
+}
+
+.admin-page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.admin-page-head h1 {
+  font-size: clamp(20px, 2.2vw, 27px);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.admin-page-head p {
+  color: var(--muted);
+  font-size: 13px;
+  margin-top: 4px;
+}
+
+/* ------------------------------ Thống kê ------------------------------ */
+
+.admin-stats {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.admin-stat {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 13px 14px;
+  border-radius: 15px;
+  background: linear-gradient(180deg, rgba(18, 48, 36, 0.9), rgba(11, 32, 24, 0.92));
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-sm);
+  min-width: 0;
+}
+
+.admin-stat-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--gold-soft);
+  color: var(--gold-strong);
+  flex: none;
+}
+
+.admin-stat-icon.green { background: rgba(47, 196, 147, 0.14); color: var(--green); }
+.admin-stat-icon.blue { background: rgba(99, 174, 248, 0.14); color: var(--blue); }
+.admin-stat-icon.purple { background: rgba(179, 146, 240, 0.14); color: var(--purple); }
+.admin-stat-icon.red { background: var(--red-soft); color: var(--red); }
+
+.admin-stat-info {
+  min-width: 0;
+}
+
+.admin-stat-info span {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.admin-stat-info strong {
+  display: block;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ------------------------------ Tabs ------------------------------ */
+
+.admin-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 14px;
+  background: rgba(0, 0, 0, 0.26);
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.admin-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 16px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background 0.2s, color 0.2s;
+}
+
+.admin-tab:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.admin-tab.active {
+  background: rgba(232, 184, 92, 0.16);
+  color: var(--gold-strong);
+  box-shadow: inset 0 0 0 1px rgba(232, 184, 92, 0.32);
+}
+
+/* ------------------------------ Bảng người chơi ------------------------------ */
+
+.admin-table-wrap {
+  overflow-x: auto;
+}
+
+.admin-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  min-width: 920px;
+}
+
+.admin-table th {
+  text-align: left;
+  padding: 11px 8px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.admin-table th:first-child,
+.admin-table td:first-child {
+  padding-left: 14px;
+}
+
+.admin-table th:last-child,
+.admin-table td:last-child {
+  padding-right: 14px;
+}
+
+.admin-table td {
+  padding: 10px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+  vertical-align: middle;
+}
+
+.admin-table tr:last-child td {
+  border-bottom: none;
+}
+
+.admin-table tbody tr:hover {
+  background: rgba(255, 255, 255, 0.028);
+}
+
+.admin-table tr.is-locked-row {
+  background: rgba(240, 100, 100, 0.04);
+}
+
+.user-cell {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.user-cell-info {
+  min-width: 0;
+}
+
+.user-cell-info strong {
+  display: block;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 160px;
+}
+
+.user-cell-info span {
+  display: block;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 160px;
+}
+
+.role-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.role-tag.admin {
+  background: var(--gold-soft);
+  border: 1px solid rgba(232, 184, 92, 0.4);
+  color: var(--gold-strong);
+}
+
+.role-tag.player {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.online-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.online-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted-2);
+  flex: none;
+}
+
+.online-pill.on {
+  color: #8ff0cf;
+}
+
+.online-pill.on .online-dot {
+  background: var(--green-strong);
+  box-shadow: 0 0 8px rgba(69, 217, 168, 0.85);
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.status-pill.active {
+  background: rgba(47, 196, 147, 0.12);
+  border: 1px solid rgba(47, 196, 147, 0.3);
+  color: #8ff0cf;
+}
+
+.status-pill.locked {
+  background: var(--red-soft);
+  border: 1px solid rgba(240, 100, 100, 0.35);
+  color: #ffb3b3;
+}
+
+.balance-cell strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--gold-strong);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.balance-cell small {
+  display: block;
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+}
+
+.row-actions .btn {
+  padding: 6px 8px;
+  font-size: 11.5px;
+  border-radius: 8px;
+  gap: 4px;
+}
+
+/* Thông báo hiện ở góc dưới để không che các nút trên header quản trị */
+.admin-body .toasts {
+  top: auto;
+  bottom: 18px;
+}
+
+.self-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--gold-strong);
+  background: var(--gold-soft);
+  border: 1px solid rgba(232, 184, 92, 0.35);
+  border-radius: 999px;
+  padding: 3px 8px;
+  white-space: nowrap;
+}
+
+/* ------------------------------ Logs ------------------------------ */
+
+.delta {
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.delta.plus { color: var(--green-strong); }
+.delta.minus { color: #ff9c9c; }
+.delta.zero { color: var(--muted); }
+
+.action-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 7px;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.action-chip.add { background: rgba(47, 196, 147, 0.14); color: #8ff0cf; }
+.action-chip.subtract { background: var(--red-soft); color: #ffb3b3; }
+.action-chip.set { background: rgba(99, 174, 248, 0.14); color: #b7dcff; }
+
+.balance-flow {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.balance-flow strong {
+  color: var(--text);
+}
+
+.reason-text {
+  max-width: 280px;
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+/* ------------------------------ Rooms ------------------------------ */
+
+.admin-room-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 12px;
+  padding: 14px;
+}
+
+.admin-room-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 15px;
+  border-radius: 15px;
+  background: linear-gradient(180deg, #14382a 0%, #0d281e 100%);
+  border: 1px solid var(--line);
+}
+
+.admin-room-card h3 {
+  font-size: 15px;
+  font-weight: 700;
+  word-break: break-word;
+}
+
+.admin-room-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.admin-room-host {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 3px;
+}
+
+.admin-room-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 7px;
+}
+
+.admin-room-stat {
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.04);
+  min-width: 0;
+}
+
+.admin-room-stat span {
+  display: block;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+}
+
+.admin-room-stat strong {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.admin-room-seats {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.admin-room-seat {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.admin-room-seat .seat-no {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.07);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--muted);
+  flex: none;
+}
+
+.admin-room-seat .seat-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.admin-room-seat .seat-stack {
+  font-weight: 800;
+  color: var(--gold-strong);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.admin-room-empty {
+  color: var(--muted-2);
+  font-size: 12px;
+  padding: 6px 2px;
+}
+
+/* ------------------------------ Modal chỉnh chip ------------------------------ */
+
+.segmented {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid var(--line);
+}
+
+.segmented button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 8px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  transition: background 0.15s, color 0.15s;
+}
+
+.segmented button:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.segmented button.active[data-adjust="add"] {
+  background: rgba(47, 196, 147, 0.18);
+  color: #8ff0cf;
+  box-shadow: inset 0 0 0 1px rgba(47, 196, 147, 0.4);
+}
+
+.segmented button.active[data-adjust="subtract"] {
+  background: var(--red-soft);
+  color: #ffb3b3;
+  box-shadow: inset 0 0 0 1px rgba(240, 100, 100, 0.4);
+}
+
+.segmented button.active[data-adjust="set"] {
+  background: rgba(99, 174, 248, 0.16);
+  color: #b7dcff;
+  box-shadow: inset 0 0 0 1px rgba(99, 174, 248, 0.4);
+}
+
+.adjust-target {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 11px 12px;
+  border-radius: 13px;
+  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid var(--line);
+}
+
+.adjust-target-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.adjust-target-info strong {
+  display: block;
+  font-size: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.adjust-target-info span {
+  display: block;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.adjust-target-balance {
+  text-align: right;
+  flex: none;
+}
+
+.adjust-target-balance span {
+  display: block;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+}
+
+.adjust-target-balance strong {
+  display: block;
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--gold-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.adjust-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: rgba(232, 184, 92, 0.07);
+  border: 1px solid rgba(232, 184, 92, 0.22);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.adjust-preview strong {
+  font-size: 15px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--gold-strong);
+}
+
+.adjust-preview strong.invalid {
+  color: #ff9c9c;
+}
+
+.quick-amounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* ------------------------------ Responsive ------------------------------ */
+
+@media (max-width: 1200px) {
+  .admin-stats {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+@media (max-width: 760px) {
+  .admin-header {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  .admin-sync,
+  .admin-top-btn {
+    display: none;
+  }
+
+  .admin-main {
+    padding: 16px 12px 40px;
+  }
+
+  .admin-stats {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .admin-login-card {
+    padding: 24px 18px 20px;
+  }
+
+  .admin-room-grid {
+    grid-template-columns: 1fr;
+    padding: 10px;
+  }
+}

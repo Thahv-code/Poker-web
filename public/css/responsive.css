@@ -1,0 +1,997 @@
+/* ==========================================================================
+   Poker Arena — Responsive: tablet, mobile & mobile landscape (no-scroll)
+   ========================================================================== */
+
+/* ---------- Màn hình vừa (<= 1080px) ---------- */
+
+@media (max-width: 1080px) {
+  .side-panel {
+    width: 272px;
+  }
+
+  .stat-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .ab-info {
+    flex-basis: 160px;
+  }
+}
+
+/* ---------- Bàn chơi có side panel mở ở màn hình vừa (921–1280px) ---------- */
+
+@media (min-width: 921px) and (max-width: 1280px) {
+  .ab-controls {
+    gap: 7px;
+  }
+
+  .ab-controls .btn {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+
+  .ab-btn-fold { min-width: 72px; }
+  .ab-btn-call { min-width: 92px; }
+  .ab-btn-raise { min-width: 100px; }
+  .ab-btn-allin { min-width: 78px; }
+
+  .raise-box {
+    flex-basis: 212px;
+    min-width: 212px;
+  }
+
+  .quick-btn {
+    padding: 4px 7px;
+  }
+}
+
+/* Hẹp hơn nữa: đưa cụm tăng cược lên hàng trên, các nút hành động xuống hàng dưới */
+@media (min-width: 921px) and (max-width: 1080px) {
+  .raise-box {
+    order: -1;
+    flex: 1 1 100%;
+    max-width: none;
+  }
+}
+
+/* ---------- Auth xếp dọc (<= 960px) ---------- */
+
+@media (max-width: 960px) {
+  .auth-shell {
+    grid-template-columns: 1fr;
+    max-width: 560px;
+  }
+
+  .auth-brand-panel {
+    padding: 26px 28px 22px;
+    gap: 14px;
+  }
+
+  .auth-hero-copy h1 {
+    font-size: 28px;
+  }
+
+  .auth-hero-copy h1 br {
+    display: none;
+  }
+
+  .auth-hero-copy p {
+    display: none;
+  }
+
+  .auth-card-fan {
+    display: none;
+  }
+
+  .auth-features {
+    display: none;
+  }
+
+  .auth-form-panel {
+    padding: 24px 28px 22px;
+  }
+}
+
+/* ---------- Side panel thành overlay (<= 920px) ---------- */
+
+@media (max-width: 920px) {
+  .side-toggle {
+    display: inline-flex;
+  }
+
+  .side-panel {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(320px, 88vw);
+    transform: translateX(102%);
+    transition: transform 0.26s var(--ease);
+    box-shadow: -18px 0 44px rgba(0, 0, 0, 0.5);
+    z-index: 32;
+  }
+
+  .table-view.side-open .side-panel {
+    transform: none;
+  }
+
+  .table-view.side-open .side-backdrop {
+    display: block;
+  }
+
+  .side-close {
+    display: inline-flex;
+  }
+
+  .side-tab {
+    padding: 9px 10px;
+  }
+}
+
+@media (min-width: 921px) {
+  .side-toggle {
+    display: none;
+  }
+}
+
+/* ---------- Header sảnh chờ trên màn hình nhỏ ---------- */
+
+@media (max-width: 860px) {
+  .app-header {
+    height: auto;
+    flex-wrap: wrap;
+    padding: 8px 14px;
+    row-gap: 8px;
+    column-gap: 10px;
+  }
+
+  .app-header .header-spacer {
+    flex: 1;
+  }
+
+  .lobby-nav {
+    order: 6;
+    flex: 1 0 100%;
+    margin-left: 0;
+    overflow-x: auto;
+  }
+
+  .lobby-nav button {
+    flex: 1;
+    justify-content: center;
+    padding: 8px 10px;
+  }
+
+  .user-menu {
+    top: calc(100% - 2px);
+    right: 12px;
+  }
+
+  .balance-pill small {
+    display: none;
+  }
+
+  .lobby-main {
+    padding: 16px 14px 36px;
+  }
+
+  .lobby-hero {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+
+  .lobby-hero-actions {
+    width: 100%;
+  }
+
+  .lobby-hero-actions .btn {
+    flex: 1;
+  }
+
+  .stat-grid {
+    gap: 9px;
+    margin-bottom: 16px;
+  }
+
+  .stat-card {
+    padding: 11px 12px;
+    gap: 10px;
+  }
+
+  .stat-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+  }
+
+  .stat-info strong {
+    font-size: 17px;
+  }
+
+  .room-grid {
+    padding: 12px;
+    gap: 10px;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  }
+
+  .lobby-toolbar {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  .toolbar-title {
+    flex: 1 0 100%;
+  }
+
+  .search-box {
+    flex: 1 1 100%;
+  }
+}
+
+@media (max-width: 600px) {
+  .brand-text small {
+    display: none;
+  }
+
+  .app-header .brand-text strong {
+    font-size: 14px;
+  }
+
+  .user-menu-btn .user-name {
+    display: none;
+  }
+
+  .user-menu-btn {
+    padding: 4px;
+  }
+
+  .stat-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .stat-info small {
+    display: none;
+  }
+
+  .field-row {
+    grid-template-columns: 1fr;
+  }
+
+  .modal-card {
+    padding: 20px 16px 18px;
+    border-radius: 18px;
+  }
+
+  .auth-view {
+    padding: 14px 12px;
+  }
+
+  .auth-brand-panel {
+    padding: 20px 18px 16px;
+  }
+
+  .auth-form-panel {
+    padding: 20px 18px 18px;
+  }
+
+  .toasts {
+    top: 10px;
+    right: 10px;
+    width: calc(100vw - 20px);
+  }
+}
+
+/* ==========================================================================
+   MOBILE LANDSCAPE — ưu tiên bàn chơi gọn, không cuộn
+   ========================================================================== */
+
+@media (max-height: 560px) and (orientation: landscape) {
+  .table-header {
+    height: 40px;
+    padding: 0 9px;
+    gap: 7px;
+  }
+
+  .table-header .icon-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+  }
+
+  .th-room strong {
+    font-size: 12.5px;
+    max-width: 30vw;
+  }
+
+  .th-room span {
+    font-size: 10px;
+  }
+
+  .th-balance {
+    padding: 3px 8px 3px 5px;
+    font-size: 11.5px;
+    gap: 4px;
+  }
+
+  .th-balance small {
+    display: none;
+  }
+
+  .table-stage {
+    padding: 4px 6px 2px;
+  }
+
+  .table-arena {
+    max-width: 980px;
+  }
+
+  .poker-table {
+    inset: 11% 8%;
+  }
+
+  .table-rail {
+    box-shadow:
+      inset 0 2px 0 rgba(255, 255, 255, 0.25),
+      inset 0 -2px 0 rgba(0, 0, 0, 0.4),
+      0 0 0 2px rgba(232, 184, 92, 0.45),
+      0 8px 22px rgba(0, 0, 0, 0.6);
+  }
+
+  .table-felt {
+    inset: 5.5% 3.6%;
+  }
+
+  .table-center {
+    width: 66%;
+    gap: 3px;
+  }
+
+  .table-pot {
+    padding: 2px 9px 2px 4px;
+    font-size: 10px;
+    gap: 5px;
+  }
+
+  .table-pot strong {
+    font-size: 11.5px;
+  }
+
+  .table-pot .side-note {
+    display: none;
+  }
+
+  .table-pot .chip-icon {
+    width: 14px;
+    height: 14px;
+    font-size: 7px;
+  }
+
+  .card-board {
+    --card-w: clamp(30px, 8vh, 44px);
+    border-radius: 5px;
+  }
+
+  .board-row {
+    gap: 4px;
+  }
+
+  .table-meta {
+    font-size: 9.5px;
+    gap: 4px;
+  }
+
+  .result-line {
+    padding: 2px 9px;
+    font-size: 10px;
+    gap: 4px;
+  }
+
+  .result-line .hand-name {
+    font-size: 9.5px;
+  }
+
+  .result-banner {
+    gap: 2px;
+  }
+
+  .seat {
+    width: 110px;
+    gap: 2px;
+  }
+
+  .seat-body {
+    padding: 3px 6px 3px 3px;
+    gap: 5px;
+    border-radius: 11px;
+  }
+
+  .seat-avatar-wrap {
+    width: 32px;
+    height: 32px;
+    padding: 2px;
+  }
+
+  .seat-avatar {
+    font-size: 16px;
+  }
+
+  .seat-name {
+    font-size: 10px;
+  }
+
+  .seat-name .you-tag {
+    font-size: 8px;
+    padding: 0 3px;
+  }
+
+  .seat-stack {
+    font-size: 10.5px;
+  }
+
+  .seat-stack .chip-icon {
+    width: 11px;
+    height: 11px;
+    font-size: 6px;
+  }
+
+  .seat-status {
+    font-size: 8px;
+    gap: 2px;
+  }
+
+  .pos-badge {
+    min-width: 14px;
+    height: 14px;
+    font-size: 7.5px;
+    padding: 0 3px;
+  }
+
+  .state-chip {
+    font-size: 8px;
+    padding: 0 4px;
+  }
+
+  .seat-cards .playing-card.card-mini {
+    --card-w: 20px;
+    border-radius: 3px;
+  }
+
+  .seat-cards.is-revealed .playing-card.card-mini {
+    --card-w: 23px;
+  }
+
+  .seat-bet {
+    font-size: 9.5px;
+    padding: 0 6px 0 2px;
+    gap: 3px;
+  }
+
+  .seat-bet .chip-icon {
+    width: 12px;
+    height: 12px;
+    font-size: 6px;
+  }
+
+  .seat-handname {
+    font-size: 8.5px;
+    padding: 0 5px;
+  }
+
+  .seat--empty {
+    width: 62px;
+    padding: 4px;
+    font-size: 9px;
+    gap: 2px;
+    border-radius: 11px;
+  }
+
+  .seat--empty .empty-plus {
+    width: 22px;
+    height: 22px;
+    font-size: 14px;
+  }
+
+  .own-dock {
+    left: 7px;
+    bottom: 5px;
+    gap: 6px;
+  }
+
+  .card-dock {
+    --card-w: clamp(34px, 9.6vh, 52px);
+    border-radius: 5px;
+  }
+
+  .own-cards {
+    gap: 4px;
+  }
+
+  .own-hint {
+    padding: 4px 8px;
+    border-radius: 9px;
+    max-width: 150px;
+    gap: 1px;
+    margin-bottom: 0;
+  }
+
+  .own-hint small {
+    display: none;
+  }
+
+  .own-hint strong {
+    font-size: 10.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 138px;
+  }
+
+  .own-hint .own-state {
+    font-size: 9.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 138px;
+  }
+
+  .action-bar {
+    min-height: 58px;
+    padding: 5px 9px;
+    gap: 8px;
+  }
+
+  .ab-info {
+    flex: 0 1 150px;
+    gap: 1px;
+  }
+
+  .ab-turn {
+    font-size: 11.5px;
+    gap: 5px;
+  }
+
+  .ab-hint {
+    font-size: 10.5px;
+  }
+
+  .ab-controls {
+    gap: 6px;
+    flex-wrap: nowrap;
+  }
+
+  .ab-controls .btn {
+    min-height: 36px;
+    padding: 6px 10px;
+    font-size: 12px;
+    border-radius: 10px;
+  }
+
+  .ab-btn-fold { min-width: 64px; }
+  .ab-btn-call { min-width: 84px; }
+  .ab-btn-raise { min-width: 86px; }
+  .ab-btn-allin { min-width: 68px; }
+
+  .ab-controls .btn .sub {
+    font-size: 9.5px;
+  }
+
+  .raise-box {
+    flex: 1 1 160px;
+    min-width: 150px;
+    max-width: 300px;
+    padding: 3px 8px 4px;
+    gap: 2px;
+    border-radius: 10px;
+  }
+
+  .quick-btn {
+    padding: 2px 6px;
+    font-size: 9.5px;
+    border-radius: 6px;
+  }
+
+  .raise-value {
+    font-size: 9.5px;
+    gap: 4px;
+  }
+
+  .raise-value input {
+    width: 62px;
+    padding: 2px 5px;
+    font-size: 11px;
+    border-radius: 6px;
+  }
+
+  .raise-slider {
+    height: 16px;
+  }
+
+  .raise-slider::-webkit-slider-thumb {
+    width: 15px;
+    height: 15px;
+    margin-top: -4.5px;
+  }
+
+  .ab-waiting {
+    font-size: 11px;
+  }
+
+  .ab-waiting .btn {
+    min-height: 34px;
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  .side-panel {
+    width: min(290px, 80vw);
+  }
+
+  .side-tabs {
+    padding: 4px 6px 0;
+  }
+
+  .side-tab {
+    padding: 6px 9px 7px;
+    font-size: 11.5px;
+  }
+
+  .chat-list {
+    padding: 8px 9px 4px;
+    gap: 6px;
+  }
+
+  .chat-msg-text {
+    font-size: 11.5px;
+  }
+
+  .chat-msg.is-system {
+    padding: 5px 8px;
+    font-size: 10.5px;
+  }
+
+  .chat-quick {
+    padding: 4px 8px 0;
+    gap: 4px;
+  }
+
+  .quick-emoji {
+    width: 26px;
+    height: 26px;
+    font-size: 13px;
+    border-radius: 7px;
+  }
+
+  .quick-emoji.quick-text {
+    font-size: 9.5px;
+    padding: 0 6px;
+  }
+
+  .chat-form {
+    padding: 5px 8px 7px;
+  }
+
+  .chat-form input {
+    padding: 6px 9px;
+    font-size: 12px;
+  }
+
+  .chat-form button {
+    width: 34px;
+    height: 32px;
+    border-radius: 9px;
+  }
+
+  /* Sảnh chờ trên mobile landscape */
+  .app-header {
+    padding: 5px 12px;
+    row-gap: 5px;
+  }
+
+  .app-header .brand-mark {
+    width: 30px;
+    height: 30px;
+  }
+
+  .lobby-main {
+    padding: 10px 12px 24px;
+  }
+
+  .lobby-hero {
+    flex-direction: row;
+    align-items: center;
+    margin-bottom: 10px;
+  }
+
+  .lobby-hero h1 {
+    font-size: 18px;
+  }
+
+  .lobby-hero p {
+    font-size: 11.5px;
+    margin-top: 2px;
+  }
+
+  .lobby-hero-actions {
+    width: auto;
+  }
+
+  .stat-grid {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 7px;
+    margin-bottom: 12px;
+  }
+
+  .stat-card {
+    padding: 8px 10px;
+    gap: 8px;
+  }
+
+  .stat-icon {
+    width: 30px;
+    height: 30px;
+  }
+
+  .stat-info span {
+    font-size: 10px;
+  }
+
+  .stat-info strong {
+    font-size: 14px;
+  }
+
+  .stat-info small {
+    display: none;
+  }
+
+  .lobby-nav {
+    order: 0;
+    flex: 0 1 auto;
+    margin-left: 4px;
+    overflow: visible;
+  }
+
+  .lobby-nav button {
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  .room-grid {
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    padding: 10px;
+    gap: 9px;
+  }
+
+  .room-card {
+    padding: 12px;
+    gap: 9px;
+  }
+
+  .room-meta-item {
+    padding: 6px 8px;
+  }
+
+  /* Auth landscape thấp */
+  .auth-view {
+    align-items: flex-start;
+    padding: 10px;
+  }
+
+  .auth-shell {
+    max-width: 900px;
+    grid-template-columns: 0.85fr 1.15fr;
+  }
+
+  .auth-brand-panel {
+    padding: 18px 22px;
+    gap: 8px;
+  }
+
+  .auth-hero-copy h1 {
+    font-size: 22px;
+  }
+
+  .auth-hero-copy p {
+    display: none;
+  }
+
+  .eyebrow {
+    margin-bottom: 8px;
+    font-size: 9px;
+  }
+
+  .auth-form-panel {
+    padding: 16px 22px;
+  }
+
+  .auth-tabs {
+    margin-bottom: 12px;
+  }
+
+  .auth-form {
+    gap: 9px;
+  }
+
+  .form-heading h2 {
+    font-size: 17px;
+  }
+
+  .form-heading p {
+    font-size: 11.5px;
+  }
+
+  .field > span {
+    font-size: 11px;
+  }
+
+  .field input {
+    padding: 8px 11px;
+    font-size: 13px;
+  }
+
+  .input-wrap input {
+    padding-left: 34px;
+  }
+
+  .auth-footnote {
+    display: none;
+  }
+
+  .modal-overlay {
+    padding: 10px;
+  }
+
+  .modal-card {
+    padding: 16px 18px;
+    max-height: calc(100vh - 20px);
+  }
+
+  .modal-head {
+    margin-bottom: 10px;
+  }
+
+  .modal-form {
+    gap: 9px;
+  }
+
+  .field input,
+  .field select {
+    padding: 8px 11px;
+  }
+}
+
+/* Màn hình rất thấp: ẩn bớt phần trang trí */
+@media (max-height: 420px) {
+  .own-hint {
+    display: none;
+  }
+
+  .ab-info {
+    flex-basis: 118px;
+  }
+
+  .table-felt::before,
+  .felt-mark {
+    display: none;
+  }
+}
+
+/* ---------- Portrait điện thoại: thu gọn ghế để không tràn ngang ---------- */
+
+@media (max-width: 600px) and (orientation: portrait) {
+  .table-header {
+    height: 46px;
+    padding: 0 8px;
+    gap: 6px;
+  }
+
+  .th-room strong {
+    max-width: 26vw;
+    font-size: 12.5px;
+  }
+
+  .seat {
+    width: 96px;
+  }
+
+  .seat-body {
+    padding: 3px 5px 3px 3px;
+    gap: 4px;
+  }
+
+  .seat-avatar-wrap {
+    width: 32px;
+    height: 32px;
+    padding: 2px;
+  }
+
+  .seat-avatar {
+    font-size: 16px;
+  }
+
+  .seat-name {
+    font-size: 9.5px;
+  }
+
+  .seat-stack {
+    font-size: 10px;
+  }
+
+  .seat-cards .playing-card.card-mini {
+    --card-w: 20px;
+  }
+
+  .seat-cards.is-revealed .playing-card.card-mini {
+    --card-w: 23px;
+  }
+
+  .seat--empty {
+    width: 58px;
+    padding: 4px;
+    font-size: 9px;
+  }
+
+  .card-board {
+    --card-w: clamp(34px, 7vh, 52px);
+  }
+
+  .own-dock {
+    left: 6px;
+    bottom: 6px;
+    gap: 6px;
+  }
+
+  .card-dock {
+    --card-w: clamp(38px, 7.5vh, 56px);
+  }
+
+  .own-hint {
+    display: none;
+  }
+
+  .action-bar {
+    padding: 7px 8px;
+    gap: 8px;
+    flex-wrap: wrap;
+    min-height: 0;
+  }
+
+  .ab-info {
+    flex: 1 0 100%;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .ab-hint {
+    font-size: 11px;
+  }
+
+  .ab-controls {
+    width: 100%;
+    justify-content: stretch;
+    gap: 6px;
+  }
+
+  .raise-box {
+    order: -1;
+    flex: 1 0 100%;
+    max-width: none;
+  }
+
+  .ab-controls .btn {
+    flex: 1;
+    min-width: 0;
+    padding: 8px 6px;
+    min-height: 38px;
+  }
+
+  .ab-btn-fold, .ab-btn-call, .ab-btn-raise, .ab-btn-allin {
+    min-width: 0;
+  }
+
+  .side-panel {
+    width: min(300px, 90vw);
+  }
+}

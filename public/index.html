@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#07130f">
+  <title>Poker Arena — Texas Hold'em Online</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230b2a20'/%3E%3Cpath d='M32 12c-8 9-18 14-18 23 0 6 5 10 11 10 3 0 5-1 7-3-1 5-3 8-6 10h12c-3-2-5-5-6-10 2 2 4 3 7 3 6 0 11-4 11-10 0-9-10-14-18-23z' fill='%23e8b85c'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/auth-lobby.css">
+  <link rel="stylesheet" href="/css/table.css">
+  <link rel="stylesheet" href="/css/responsive.css">
+</head>
+<body>
+  <div id="app">
+    <!-- ===================== MÀN HÌNH ĐĂNG NHẬP / ĐĂNG KÝ ===================== -->
+    <section id="auth-view" class="view auth-view hidden" aria-label="Đăng nhập">
+      <div class="auth-glow auth-glow-1"></div>
+      <div class="auth-glow auth-glow-2"></div>
+      <div class="auth-shell">
+        <div class="auth-brand-panel">
+          <div class="brand brand-lg">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 64 64" width="34" height="34"><path d="M32 10c-8.5 9.5-19 14.8-19 24.3 0 6.4 5.3 10.6 11.6 10.6 3.1 0 5.5-1 7.4-2.9-1 5.2-3.1 8.5-6.4 10.8h12.8c-3.3-2.3-5.4-5.6-6.4-10.8 1.9 1.9 4.3 2.9 7.4 2.9C45.7 44.9 51 40.7 51 34.3 51 24.8 40.5 19.5 32 10z" fill="currentColor"/></svg>
+            </span>
+            <span class="brand-text"><strong>POKER</strong><small>ARENA</small></span>
+          </div>
+
+          <div class="auth-hero-copy">
+            <span class="eyebrow">TEXAS HOLD'EM · MULTIPLAYER</span>
+            <h1>Đọc bài.<br>Đọc người.<br><em>Thắng pot.</em></h1>
+            <p>Bàn chơi Texas Hold'em thời gian thực dành cho bạn bè: blinds tự động, vòng cược chuẩn quốc tế, chat trực tiếp và bảng xếp hạng chip.</p>
+          </div>
+
+          <div class="auth-card-fan" aria-hidden="true">
+            <div class="fan-card fan-1"><div class="playing-card suit-c"><div class="card-corner top"><span class="card-rank">J</span><span class="card-suit">♣</span></div><div class="card-center">♣</div><div class="card-corner bottom"><span class="card-rank">J</span><span class="card-suit">♣</span></div></div></div>
+            <div class="fan-card fan-2"><div class="playing-card suit-h"><div class="card-corner top"><span class="card-rank">Q</span><span class="card-suit">♥</span></div><div class="card-center">♥</div><div class="card-corner bottom"><span class="card-rank">Q</span><span class="card-suit">♥</span></div></div></div>
+            <div class="fan-card fan-3"><div class="playing-card suit-d"><div class="card-corner top"><span class="card-rank">K</span><span class="card-suit">♦</span></div><div class="card-center">♦</div><div class="card-corner bottom"><span class="card-rank">K</span><span class="card-suit">♦</span></div></div></div>
+            <div class="fan-card fan-4"><div class="playing-card suit-s"><div class="card-corner top"><span class="card-rank">A</span><span class="card-suit">♠</span></div><div class="card-center">♠</div><div class="card-corner bottom"><span class="card-rank">A</span><span class="card-suit">♠</span></div></div></div>
+            <div class="fan-chip chip-a">100</div>
+            <div class="fan-chip chip-b">25</div>
+            <div class="fan-chip chip-c">5</div>
+          </div>
+
+          <ul class="auth-features">
+            <li><span>♠</span>Luật chuẩn: Side Pot, Split Pot, All-in, Showdown</li>
+            <li><span>⚡</span>Đồng bộ real-time, tự động Check/Fold khi hết giờ</li>
+            <li><span>🛡️</span>Bài tẩy được giữ kín tuyệt đối phía máy chủ</li>
+          </ul>
+        </div>
+
+        <div class="auth-form-panel">
+          <div class="auth-card">
+            <div class="auth-tabs" role="tablist" aria-label="Chọn đăng nhập hoặc đăng ký">
+              <button type="button" class="auth-tab active" data-auth-tab="login" role="tab" aria-selected="true">Đăng nhập</button>
+              <button type="button" class="auth-tab" data-auth-tab="register" role="tab" aria-selected="false">Đăng ký</button>
+            </div>
+
+            <form id="login-form" class="auth-form" novalidate>
+              <div class="form-heading">
+                <h2>Chào mừng trở lại</h2>
+                <p>Đăng nhập để vào sảnh chờ và tiếp tục chinh phục bàn chơi.</p>
+              </div>
+              <div class="form-error hidden" id="login-error" role="alert"></div>
+              <label class="field">
+                <span>Tên đăng nhập hoặc email</span>
+                <div class="input-wrap">
+                  <span class="input-icon" data-icon="user"></span>
+                  <input id="login-identifier" name="identifier" type="text" autocomplete="username" placeholder="VD: minhpoker hoặc email" required>
+                </div>
+              </label>
+              <label class="field">
+                <span>Mật khẩu</span>
+                <div class="input-wrap">
+                  <span class="input-icon" data-icon="lock"></span>
+                  <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="Nhập mật khẩu" required>
+                  <button type="button" class="password-toggle" data-toggle-password="#login-password" aria-label="Hiện mật khẩu">Hiện</button>
+                </div>
+              </label>
+              <button type="submit" class="btn btn-gold btn-block btn-lg" id="login-submit">Đăng nhập</button>
+              <p class="auth-switch">Chưa có tài khoản? <button type="button" class="link-btn" data-auth-tab="register">Tạo tài khoản miễn phí</button></p>
+            </form>
+
+            <form id="register-form" class="auth-form hidden" novalidate>
+              <div class="form-heading">
+                <h2>Tạo tài khoản</h2>
+                <p>Nhận ngay chip khởi tạo và tham gia bàn chơi đầu tiên.</p>
+              </div>
+              <div class="form-error hidden" id="register-error" role="alert"></div>
+              <div class="field-row">
+                <label class="field">
+                  <span>Tên đăng nhập</span>
+                  <div class="input-wrap">
+                    <span class="input-icon" data-icon="user"></span>
+                    <input id="reg-username" name="username" type="text" autocomplete="username" placeholder="3–20 ký tự" required minlength="3" maxlength="20">
+                  </div>
+                </label>
+                <label class="field">
+                  <span>Tên hiển thị</span>
+                  <div class="input-wrap">
+                    <span class="input-icon" data-icon="spade"></span>
+                    <input id="reg-display-name" name="displayName" type="text" autocomplete="nickname" placeholder="Tên trên bàn" maxlength="24">
+                  </div>
+                </label>
+              </div>
+              <label class="field">
+                <span>Email</span>
+                <div class="input-wrap">
+                  <span class="input-icon" data-icon="mail"></span>
+                  <input id="reg-email" name="email" type="email" autocomplete="email" placeholder="ban@email.com" required>
+                </div>
+              </label>
+              <div class="field-row">
+                <label class="field">
+                  <span>Mật khẩu</span>
+                  <div class="input-wrap">
+                    <span class="input-icon" data-icon="lock"></span>
+                    <input id="reg-password" name="password" type="password" autocomplete="new-password" placeholder="Ít nhất 6 ký tự" required minlength="6">
+                  </div>
+                </label>
+                <label class="field">
+                  <span>Nhập lại mật khẩu</span>
+                  <div class="input-wrap">
+                    <span class="input-icon" data-icon="lock"></span>
+                    <input id="reg-confirm" name="confirmPassword" type="password" autocomplete="new-password" placeholder="Nhập lại" required>
+                  </div>
+                </label>
+              </div>
+              <button type="submit" class="btn btn-gold btn-block btn-lg" id="register-submit">Tạo tài khoản &amp; nhận chip</button>
+              <p class="auth-switch">Đã có tài khoản? <button type="button" class="link-btn" data-auth-tab="login">Đăng nhập ngay</button></p>
+            </form>
+          </div>
+          <p class="auth-footnote">Chơi có trách nhiệm · Chip trong game chỉ có giá trị giải trí, không quy đổi ra tiền thật.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SẢNH CHỜ ===================== -->
+    <section id="lobby-view" class="view lobby-view hidden" aria-label="Sảnh chờ">
+      <header class="app-header" id="lobby-header"></header>
+      <main class="lobby-main" id="lobby-main">
+        <div id="lobby-hero"></div>
+        <div id="lobby-content"></div>
+      </main>
+    </section>
+
+    <!-- ===================== BÀN CHƠI ===================== -->
+    <section id="table-view" class="view table-view hidden" aria-label="Bàn chơi">
+      <header class="table-header" id="table-header"></header>
+      <div class="conn-banner hidden" id="conn-banner" role="status"></div>
+      <div class="table-layout" id="table-layout">
+        <div class="table-stage" id="table-stage"></div>
+        <div class="side-backdrop" id="side-backdrop" data-action="close-side"></div>
+        <aside class="side-panel" id="side-panel" aria-label="Chat và lịch sử ván"></aside>
+      </div>
+      <footer class="action-bar" id="action-bar"></footer>
+    </section>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+
+  <!-- Firebase SDK (npm `firebase`, đóng gói sẵn bằng `npm run build:firebase` → tự host, hợp lệ với CSP script-src 'self') -->
+  <script src="/vendor/firebase.bundle.js" defer></script>
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/js/i18n.js"></script>
+  <script src="/js/ui.js"></script>
+  <script src="/js/api.js"></script>
+  <script src="/js/cards.js"></script>
+  <script src="/js/table.js"></script>
+  <script src="/js/app.js"></script>
+</body>
+</html>
