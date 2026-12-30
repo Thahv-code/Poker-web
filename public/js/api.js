@@ -13,12 +13,17 @@
   const runtimeConfig = window.POKER_CONFIG || {};
   /** URL backend, ví dụ https://poker-api.onrender.com (rỗng = cùng origin). */
   const API_BASE = String(runtimeConfig.apiBase || '').trim().replace(/\/+$/, '');
-  /** Trang đang chạy trên GitHub Pages (chỉ phục vụ file tĩnh, không có /api). */
-  const IS_STATIC_HOST = /\.github\.io$/i.test(window.location.hostname);
+  /** Trang đang chạy trên static host (GitHub Pages / Vercel — chỉ phục vụ file tĩnh, không có /api). */
+  const IS_STATIC_HOST = /\.(github\.io|vercel\.app)$/i.test(window.location.hostname);
 
-  /** false khi đang ở GitHub Pages mà chưa cấu hình apiBase. */
+  /** True nếu đang dùng chế độ serverless Firebase RTDB. */
+  function isFirebaseMode() {
+    return Boolean(window.FirebaseBackend && window.FirebaseBackend.enabled);
+  }
+
+  /** false khi đang ở static host mà chưa cấu hình apiBase lẫn Firebase serverless. */
   function isBackendConfigured() {
-    return Boolean(API_BASE) || !IS_STATIC_HOST;
+    return Boolean(API_BASE) || isFirebaseMode() || !IS_STATIC_HOST;
   }
 
   function resolveUrl(path) {
@@ -69,6 +74,17 @@
     const headers = { Accept: 'application/json' };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (auth && token) headers.Authorization = `Bearer ${token}`;
+
+    if (isFirebaseMode()) {
+      try {
+        return await window.FirebaseBackend.request(path, options, token);
+      } catch (err) {
+        if (err && err.status === 401 && auth && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/register')) {
+          window.dispatchEvent(new CustomEvent('api:unauthorized', { detail: err }));
+        }
+        throw err;
+      }
+    }
 
     if (!isBackendConfigured()) {
       const cfgErr = new Error(

@@ -121,6 +121,7 @@
 
   /** Lấy cấu hình công khai từ backend rồi mở kết nối đọc RTDB (nếu server đã cấu hình). */
   function initRealtime() {
+    if (window.FirebaseBackend && window.FirebaseBackend.enabled) return;
     if (!window.FirebaseClient || typeof window.FirebaseClient.initRealtime !== 'function') return;
     if (!API.isBackendConfigured()) return;
     API.get('/api/config', { auth: false })
@@ -298,22 +299,26 @@
       if (!state.socket.connected) state.socket.connect();
       return;
     }
-    if (typeof window.io !== 'function') {
-      UI.toast('Không tải được thư viện kết nối realtime.', 'error');
-      return;
+    let socket;
+    if (window.FirebaseBackend && window.FirebaseBackend.enabled) {
+      socket = window.FirebaseBackend.createSocket(() => API.getToken());
+    } else {
+      if (typeof window.io !== 'function') {
+        UI.toast('Không tải được thư viện kết nối realtime.', 'error');
+        return;
+      }
+      const socketOptions = {
+        auth: { token: API.getToken() },
+        transports: ['websocket', 'polling'],
+        reconnection: true,
+        reconnectionAttempts: Infinity,
+        reconnectionDelay: 700,
+        reconnectionDelayMax: 5000,
+      };
+      // Trên GitHub Pages: socketUrl là URL backend riêng; cùng origin thì để trống
+      const socketUrl = String((window.POKER_CONFIG && window.POKER_CONFIG.socketUrl) || '').trim().replace(/\/+$/, '');
+      socket = socketUrl ? window.io(socketUrl, socketOptions) : window.io(socketOptions);
     }
-
-    const socketOptions = {
-      auth: { token: API.getToken() },
-      transports: ['websocket', 'polling'],
-      reconnection: true,
-      reconnectionAttempts: Infinity,
-      reconnectionDelay: 700,
-      reconnectionDelayMax: 5000,
-    };
-    // Trên GitHub Pages: socketUrl là URL backend riêng; cùng origin thì để trống
-    const socketUrl = String((window.POKER_CONFIG && window.POKER_CONFIG.socketUrl) || '').trim().replace(/\/+$/, '');
-    const socket = socketUrl ? window.io(socketUrl, socketOptions) : window.io(socketOptions);
     state.socket = socket;
 
     socket.on('connect', () => {

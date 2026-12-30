@@ -24,7 +24,7 @@
  */
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAnalytics, isSupported, logEvent, setUserId as setAnalyticsUserId } from 'firebase/analytics';
-import { getDatabase, ref, onValue } from 'firebase/database';
+import { getDatabase, ref, onValue, get, set, update, push, remove, runTransaction } from 'firebase/database';
 import { firebaseConfig } from './firebase-config.js';
 
 const state = {
@@ -170,6 +170,55 @@ function subscribeLobby(onData, onError) {
   return watch('lobby', onData, onError);
 }
 
+/** Đảm bảo RTDB đã được khởi tạo (ưu tiên URL truyền vào, mặc định lấy từ firebaseConfig.databaseURL). */
+function ensureDb(databaseUrl) {
+  if (state.db) return state.db;
+  const url = databaseUrl || firebaseConfig.databaseURL || '';
+  if (!url) return null;
+  initRealtime(url);
+  return state.db;
+}
+
+async function dbGet(path) {
+  const db = ensureDb();
+  if (!db) throw new Error('Chưa kết nối Firebase Realtime Database.');
+  const snap = await get(ref(db, path));
+  return snap.exists() ? snap.val() : null;
+}
+
+async function dbSet(path, value) {
+  const db = ensureDb();
+  if (!db) throw new Error('Chưa kết nối Firebase Realtime Database.');
+  await set(ref(db, path), value);
+}
+
+async function dbUpdate(path, patch) {
+  const db = ensureDb();
+  if (!db) throw new Error('Chưa kết nối Firebase Realtime Database.');
+  await update(ref(db, path), patch);
+}
+
+async function dbPush(path, value) {
+  const db = ensureDb();
+  if (!db) throw new Error('Chưa kết nối Firebase Realtime Database.');
+  const child = push(ref(db, path));
+  await set(child, value);
+  return child.key;
+}
+
+async function dbRemove(path) {
+  const db = ensureDb();
+  if (!db) throw new Error('Chưa kết nối Firebase Realtime Database.');
+  await remove(ref(db, path));
+}
+
+async function dbTransaction(path, updater) {
+  const db = ensureDb();
+  if (!db) throw new Error('Chưa kết nối Firebase Realtime Database.');
+  const res = await runTransaction(ref(db, path), updater);
+  return res;
+}
+
 const api = {
   init,
   track,
@@ -177,6 +226,13 @@ const api = {
   initRealtime,
   subscribeRoom,
   subscribeLobby,
+  watch,
+  dbGet,
+  dbSet,
+  dbUpdate,
+  dbPush,
+  dbRemove,
+  dbTransaction,
   get app() {
     return state.app;
   },

@@ -13,6 +13,26 @@
         ".read": true,
         ".write": false
       }
+    },
+    "sf_users": {
+      ".read": true,
+      ".write": true
+    },
+    "sf_usernames": {
+      ".read": true,
+      ".write": true
+    },
+    "sf_emails": {
+      ".read": true,
+      ".write": true
+    },
+    "sf_rooms": {
+      ".read": true,
+      ".write": true
+    },
+    "sf_history": {
+      ".read": true,
+      ".write": true
     }
   }
 }

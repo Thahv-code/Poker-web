@@ -14,4 +14,5 @@ export const firebaseConfig = {
   messagingSenderId: '430387385923',
   appId: '1:430387385923:web:3360f0bd1e3c8b585826f6',
   measurementId: 'G-28FM9R0R6R',
+  databaseURL: 'https://poker-web-fac8b-default-rtdb.asia-southeast1.firebasedatabase.app',
 };
