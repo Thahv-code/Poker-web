@@ -86,8 +86,8 @@
     }
     // Fallback rất đơn giản nếu thiếu WebCrypto (ít khi xảy ra trên HTTPS)
     let h = 2166136261;
-    for (let i = 0; i < str.length; i += 1) {
-      h ^= str.charCodeAt(i);
+    for (let i = 0; i < enc.length; i += 1) {
+      h ^= enc[i];
       h = Math.imul(h, 16777619);
     }
     return (h >>> 0).toString(16).padStart(8, '0');
@@ -1353,8 +1353,10 @@
       const now = Date.now();
       let finished = null;
       let tx;
+      // Khai báo ngoài try để dùng được sau khối try/catch (settleRoom/recordHandHistory)
+      let client;
       try {
-        const client = await waitForFirebase();
+        client = await waitForFirebase();
         tx = await client.dbTransaction(`sf_rooms/${roomId}`, (cur) => {
           if (!cur || typeof cur !== 'object') return undefined;
           let changed = false;
@@ -1823,6 +1825,8 @@
                     // Ngoài ván: thu hồi ghế + hoàn chip ngay
                     const refund = Math.floor(Number(p.stack) || 0);
                     seats[idx] = null;
+                    // Gán lại vào room.seats để không bị mất khi chuẩn hóa ở dưới
+                    room.seats = seats;
                     if (refund > 0) {
                       const newBalance = (Number(user.balance) || 0) + refund;
                       await client.dbUpdate(`sf_users/${user.id}`, { balance: newBalance });
