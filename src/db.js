@@ -52,7 +52,8 @@ CREATE TABLE IF NOT EXISTS rooms (
 
 CREATE TABLE IF NOT EXISTS hands (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  room_id     INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  -- Không đặt khóa ngoại tới rooms: phòng rỗng bị xóa khỏi DB nhưng lịch sử ván vẫn được giữ lại
+  room_id     INTEGER NOT NULL,
   hand_number INTEGER NOT NULL,
   room_name   TEXT    NOT NULL,
   summary     TEXT    NOT NULL,
@@ -90,6 +91,46 @@ try {
   }
 } catch (err) {
   console.warn('[db] Không kiểm tra được cột token_version:', err.message);
+}
+
+// Nâng cấp DB cũ: bỏ khóa ngoại hands.room_id → rooms(id) ON DELETE CASCADE
+// để có thể xóa phòng rỗng khỏi DB mà không mất lịch sử ván đã chơi.
+try {
+  const handFks = db.prepare('PRAGMA foreign_key_list(hands)').all();
+  if (handFks.length > 0) {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      db.exec('ALTER TABLE hands RENAME TO hands_old');
+      db.exec(`
+        CREATE TABLE hands (
+          id          INTEGER PRIMARY KEY AUTOINCREMENT,
+          room_id     INTEGER NOT NULL,
+          hand_number INTEGER NOT NULL,
+          room_name   TEXT    NOT NULL,
+          summary     TEXT    NOT NULL,
+          pot         INTEGER NOT NULL DEFAULT 0,
+          board       TEXT    NOT NULL DEFAULT '[]',
+          started_at  TEXT    NOT NULL,
+          ended_at    TEXT    NOT NULL
+        )
+      `);
+      db.exec(`
+        INSERT INTO hands (id, room_id, hand_number, room_name, summary, pot, board, started_at, ended_at)
+        SELECT id, room_id, hand_number, room_name, summary, pot, board, started_at, ended_at FROM hands_old
+      `);
+      db.exec('DROP TABLE hands_old');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_hands_room ON hands(room_id, id DESC)');
+      db.exec('COMMIT');
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch (_) { /* bỏ qua */ }
+      console.warn('[db] Không nâng cấp được khóa ngoại bảng hands:', err.message);
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
+    }
+  }
+} catch (err) {
+  console.warn('[db] Không kiểm tra được khóa ngoại bảng hands:', err.message);
 }
 
 /** Chạy một hàm trong transaction. Nếu hàm ném lỗi, mọi thay đổi được rollback. */
@@ -131,6 +172,7 @@ const stmts = {
   roomById: db.prepare('SELECT * FROM rooms WHERE id = ?'),
   activeRooms: db.prepare("SELECT * FROM rooms WHERE status != 'closed' ORDER BY created_at DESC"),
   updateRoomStatus: db.prepare('UPDATE rooms SET status = ?, updated_at = ? WHERE id = ?'),
+  deleteRoom: db.prepare('DELETE FROM rooms WHERE id = ?'),
   insertHand: db.prepare(`
     INSERT INTO hands (room_id, hand_number, room_name, summary, pot, board, started_at, ended_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)

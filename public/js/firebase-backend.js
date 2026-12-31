@@ -15,6 +15,13 @@
   const MAX_CHAT = 40;
   const MAX_HISTORY_PER_ROOM = 30;
   const TURN_TIME_MS = 30000;
+  // Mặc định cố định cho phòng mới (form tạo bàn chỉ còn tên / số ghế / mật khẩu)
+  const ROOM_DEFAULTS = { smallBlind: 10, bigBlind: 20, minBuyIn: 1000, maxBuyIn: 4000, maxSeats: 6 };
+  // Ghost player / AFK: mất kết nối quá ~12 giây → tự ép úp + thu hồi ghế
+  const DISCONNECT_GRACE_MS = 12000;
+  const PRESENCE_HEARTBEAT_MS = 4000;
+  // Hết giờ liên tiếp chừng này ván không phản hồi → tự động đứng dậy
+  const AFK_LEAVE_AFTER = 2;
 
   const RANKS = '23456789TJQKA';
   const SUITS = 'shdc';
@@ -298,22 +305,34 @@
 
     const toCall = Math.max(0, Number(hand.currentBet || 0) - Number(p.bet || 0));
     const stack = Number(p.stack) || 0;
+    const currentBet = Number(hand.currentBet) || 0;
     const canCheck = toCall === 0;
     const callAmount = Math.min(toCall, stack);
-    const maxTotal = Number(p.bet || 0) + stack;
-    const minRaiseTo = Math.min(maxTotal, Number(hand.currentBet || 0) + Number(hand.minRaise || room.bigBlind));
-    const canRaise = stack > toCall && maxTotal > Number(hand.currentBet || 0);
+    const maxRaiseTo = Number(p.bet || 0) + stack;
+    // Chỉ được tố nếu chưa hành động kể từ lần raise đầy đủ gần nhất
+    const canRaise = maxRaiseTo > currentBet && !p.actedThisRound;
+    let minRaiseTo = 0;
+    if (canRaise) {
+      const fullMin = currentBet === 0 ? Number(room.bigBlind) : currentBet + Number(hand.minRaise || room.bigBlind);
+      minRaiseTo = Math.min(maxRaiseTo, Math.max(currentBet + 1, fullMin));
+    }
     return {
       canFold: true,
       canCheck,
       canCall: toCall > 0,
       callAmount,
+      toCall,
       canRaise,
       minRaise: minRaiseTo,
-      maxRaise: maxTotal,
+      minRaiseTo,
+      maxRaise: maxRaiseTo,
+      maxRaiseTo,
+      canAllIn: canRaise,
+      allInIsCall: maxRaiseTo <= currentBet,
+      stack,
+      currentBet,
       pot: Number(hand.pot) || 0,
-      toCall,
-      isBet: Number(hand.currentBet || 0) === 0,
+      isBet: currentBet === 0,
     };
   }
 
@@ -333,6 +352,9 @@
     for (let i = 0; i < seats.length; i += 1) {
       const p = seats[i];
       if (!p) continue;
+      // Mỗi ván mới: bắt đầu lại cờ hết giờ trong ván (chuỗi afkStrikes vẫn giữ qua các ván)
+      p.timedOutThisHand = false;
+      p.bestCards = [];
       if (eligible.includes(i)) {
         p.inHand = true;
         p.folded = false;
@@ -350,6 +372,9 @@
         p.allIn = false;
         p.bet = 0;
         p.committed = 0;
+        p.lastAction = null;
+        p.revealed = false;
+        p.handName = null;
         p.holeCards = [];
         p.actedThisRound = true;
       }
@@ -443,6 +468,7 @@
         evalBySeat.set(p.seatIndex, ev);
         p.revealed = true;
         p.handName = ev ? ev.name : null;
+        p.bestCards = ev ? ev.cards.slice() : [];
       }
 
       const pots = computePots(seats);
@@ -508,7 +534,7 @@
     const result = {
       handNumber: hand.handNumber,
       board: hand.board || [],
-      street: byFold ? hand.street : 'showdown',
+      street: byFold ? 'fold' : 'showdown',
       totalPot,
       pots: computePots(seats),
       startedAt: hand.startedAt,
@@ -520,16 +546,61 @@
     for (const p of seats) {
       if (!p) continue;
       p.inHand = false;
+      p.allIn = false;
       p.bet = 0;
       p.committed = 0;
       p.actedThisRound = false;
     }
 
-    room.seats = seats;
     room.hand = null;
     room.lastResult = result;
     room.status = 'waiting';
-    room.nextHandAt = Date.now() + NEXT_HAND_DELAY_MS;
+
+    // ----- Dọn ghế sau ván: AFK liên tiếp, hết chip, đã yêu cầu rời bàn -----
+    // Chip hoàn về số dư được ghi vào room.refunds để client xử lý (serverless không có server riêng).
+    const refunds = room.refunds && typeof room.refunds === 'object' ? { ...room.refunds } : {};
+    const messages = [];
+    for (const p of seats) {
+      if (!p) continue;
+      if (p.timedOutThisHand) {
+        p.afkStrikes = (Number(p.afkStrikes) || 0) + 1;
+        p.afk = true;
+      } else {
+        p.afkStrikes = 0;
+        p.afk = false;
+      }
+      const afkLeave = (Number(p.afkStrikes) || 0) >= AFK_LEAVE_AFTER;
+      if (p.stack <= 0 || p.leaveAfterHand || afkLeave) {
+        if (p.stack > 0 && p.userId) {
+          refunds[p.userId] = (Number(refunds[p.userId]) || 0) + Number(p.stack);
+        }
+        if (afkLeave && p.stack > 0) messages.push(`${p.displayName} đã tự động rời bàn do AFK quá lâu.`);
+        else if (p.stack <= 0) messages.push(`${p.displayName} đã hết chip và rời bàn.`);
+        else messages.push(`${p.displayName} đã rời bàn.`);
+        seats[p.seatIndex] = null;
+      }
+    }
+    room.refunds = refunds;
+    room.seats = seats;
+
+    // Thông báo kết quả vào chat phòng
+    const chat = Array.isArray(room.chat) ? room.chat.slice() : [];
+    const chatSeq = Number(room.chatSeq) || 0;
+    let seq = chatSeq;
+    const pushSystem = (text) => {
+      seq += 1;
+      chat.push({ id: seq, type: 'system', text, at: nowIso() });
+    };
+    const winnerText = result.winners
+      .map((w) => (result.street === 'showdown' && w.handName ? `${w.displayName} (${w.handName})` : w.displayName))
+      .join(', ');
+    if (winnerText) pushSystem(`🏆 Ván #${result.handNumber}: ${winnerText} thắng ${totalPot.toLocaleString('vi-VN')} chip.`);
+    for (const text of messages) pushSystem(text);
+    if (chat.length > MAX_CHAT) chat.splice(0, chat.length - MAX_CHAT);
+    room.chat = chat;
+    room.chatSeq = seq;
+
+    room.nextHandAt = eligibleSeatsForHand(seats).length >= 2 ? Date.now() + NEXT_HAND_DELAY_MS : null;
     return result;
   }
 
@@ -666,6 +737,77 @@
     return { ok: true, finished };
   }
 
+  /**
+   * Ép một người chơi úp bài ngay lập tức dù có đang đến lượt hay không
+   * (dùng cho người rời bàn / mất kết nối / AFK — ghost player).
+   */
+  function forceFoldPlayer(room, seatIndex) {
+    const hand = room.hand;
+    if (!hand) return null;
+    const seats = normalizeSeats(room.seats, room.maxSeats);
+    const p = seats[seatIndex];
+    if (!p || !p.inHand || p.folded || p.allIn) return null;
+    p.folded = true;
+    p.lastAction = 'fold';
+    p.actedThisRound = true;
+    room.seats = seats;
+    hand.pot = seats.reduce((s, q) => s + (q ? Number(q.committed) || 0 : 0), 0);
+    const alive = seats.filter((q) => q && q.inHand && !q.folded);
+    if (alive.length <= 1) return finishHand(room, true);
+    if (Number(hand.currentTurnSeat) !== Number(seatIndex)) return null;
+    const next = nextOccupied(seats, seatIndex, (q) => q.inHand && !q.folded && !q.allIn);
+    if (next !== null) {
+      hand.currentTurnSeat = next;
+      hand.turnDeadline = Date.now() + TURN_TIME_MS;
+      return null;
+    }
+    return advanceStreetOrFinish(room);
+  }
+
+  /** Tự động fold những người mất kết nối / đã yêu cầu rời bàn đang đến lượt. */
+  function processForcedFolds(room) {
+    let guard = 0;
+    while (room.hand && guard < 30) {
+      guard += 1;
+      const seats = normalizeSeats(room.seats, room.maxSeats);
+      const idx = room.hand.currentTurnSeat;
+      const p = idx !== null && idx !== undefined ? seats[idx] : null;
+      if (!p || !p.inHand || p.folded || p.allIn) break;
+      if (!(p.disconnected || p.leaveAfterHand)) break;
+      const finished = forceFoldPlayer(room, idx);
+      if (finished) return finished;
+    }
+    return null;
+  }
+
+  /** Hết giờ lượt: tự động Check nếu được, ngược lại Fold; gắn nhãn AFK. */
+  function autoActOnTimeout(room) {
+    const hand = room.hand;
+    if (!hand || hand.currentTurnSeat === null || hand.currentTurnSeat === undefined) return null;
+    const seats = normalizeSeats(room.seats, room.maxSeats);
+    const idx = hand.currentTurnSeat;
+    const p = seats[idx];
+    if (!p || !p.inHand || p.folded || p.allIn) return null;
+    if (p.disconnected || p.leaveAfterHand) {
+      return forceFoldPlayer(room, idx);
+    }
+    const timedOut = p.timedOutThisHand;
+    p.timedOutThisHand = true;
+    p.afk = true;
+    room.seats = seats;
+    const legal = computeLegalActions(room, idx);
+    const action = legal && legal.canCheck ? 'check' : 'fold';
+    const res = applyAction(room, idx, action, null);
+    if (!res || res.error) {
+      if (!timedOut) {
+        p.timedOutThisHand = false;
+        p.afk = false;
+      }
+      return null;
+    }
+    return res.finished || null;
+  }
+
   function toLobbyInfo(room) {
     const seats = normalizeSeats(room.seats, room.maxSeats);
     const seatedCount = seats.filter(Boolean).length;
@@ -674,10 +816,10 @@
       name: room.name,
       hostId: room.hostId,
       hostName: room.hostName || '',
-      smallBlind: Number(room.smallBlind) || 10,
-      bigBlind: Number(room.bigBlind) || 20,
-      minBuyIn: Number(room.minBuyIn) || 400,
-      maxBuyIn: Number(room.maxBuyIn) || 4000,
+      smallBlind: Number(room.smallBlind) || ROOM_DEFAULTS.smallBlind,
+      bigBlind: Number(room.bigBlind) || ROOM_DEFAULTS.bigBlind,
+      minBuyIn: Number(room.minBuyIn) || ROOM_DEFAULTS.minBuyIn,
+      maxBuyIn: Number(room.maxBuyIn) || ROOM_DEFAULTS.maxBuyIn,
       maxSeats: Number(room.maxSeats) || 6,
       isPrivate: Boolean(room.isPrivate),
       status: room.hand ? 'playing' : 'waiting',
@@ -688,17 +830,35 @@
     };
   }
 
+  /** Gợi ý tay bài ngắn gọn cho chính người chơi (giống engine.getHandHint của Node). */
+  function handHintFor(p, board) {
+    if (!p || !Array.isArray(p.holeCards) || p.holeCards.length < 2) return '';
+    const cards = [...p.holeCards, ...(Array.isArray(board) ? board : [])];
+    if (cards.length >= 5) {
+      const ev = evaluateBest(cards);
+      if (ev) return ev.name;
+    }
+    const [a, b] = p.holeCards;
+    if (a && b && a[0] === b[0]) return 'Một đôi';
+    return '';
+  }
+
   function toClientRoomState(room, user) {
     const seats = normalizeSeats(room.seats, room.maxSeats);
     const myIdx = user ? seats.findIndex((p) => p && p.userId === user.id) : -1;
     const mySeat = myIdx >= 0 ? myIdx : null;
     const legalActions = mySeat !== null ? computeLegalActions(room, mySeat) : null;
     const isTurn = Boolean(legalActions);
+    const board = room.hand ? room.hand.board || [] : room.lastResult ? room.lastResult.board || [] : [];
+    const resultPlayers = !room.hand && room.lastResult ? room.lastResult.players || [] : [];
+    const resultBySeat = new Map(resultPlayers.map((rp) => [Number(rp.seat), rp]));
 
     const viewSeats = seats.map((p, idx) => {
       if (!p) return null;
       const isMe = mySeat === idx;
       const showCards = isMe || Boolean(p.revealed);
+      const rp = resultBySeat.get(idx);
+      const bestCards = Array.isArray(p.bestCards) && p.bestCards.length ? p.bestCards : rp && Array.isArray(rp.bestCards) ? rp.bestCards : [];
       return {
         seatIndex: idx,
         userId: p.userId,
@@ -711,13 +871,18 @@
         folded: Boolean(p.folded),
         allIn: Boolean(p.allIn),
         sittingOut: Boolean(p.sittingOut),
-        disconnected: false,
+        disconnected: Boolean(p.disconnected),
+        afk: Boolean(p.afk),
+        afkStrikes: Number(p.afkStrikes) || 0,
         leaveAfterHand: Boolean(p.leaveAfterHand),
         lastAction: p.lastAction || null,
         revealed: Boolean(p.revealed),
-        handName: p.handName || null,
-        holeCards: showCards ? (p.holeCards || []) : [],
+        handName: p.handName || (rp && rp.handName) || null,
+        bestCards,
+        holeCards: showCards ? p.holeCards || [] : [],
+        hasCards: Array.isArray(p.holeCards) && p.holeCards.length > 0,
         cardCount: Array.isArray(p.holeCards) ? p.holeCards.length : 0,
+        isViewer: isMe,
       };
     });
 
@@ -734,6 +899,7 @@
           bbSeat: room.hand.bbSeat,
           currentTurnSeat: room.hand.currentTurnSeat,
           turnDeadline: room.hand.turnDeadline,
+          turnTimeMs: TURN_TIME_MS,
           startedAt: room.hand.startedAt,
         }
       : null;
@@ -743,11 +909,11 @@
       name: room.name,
       hostId: room.hostId,
       hostName: room.hostName || '',
-      smallBlind: Number(room.smallBlind),
-      bigBlind: Number(room.bigBlind),
-      minBuyIn: Number(room.minBuyIn),
-      maxBuyIn: Number(room.maxBuyIn),
-      maxSeats: Number(room.maxSeats),
+      smallBlind: Number(room.smallBlind) || ROOM_DEFAULTS.smallBlind,
+      bigBlind: Number(room.bigBlind) || ROOM_DEFAULTS.bigBlind,
+      minBuyIn: Number(room.minBuyIn) || ROOM_DEFAULTS.minBuyIn,
+      maxBuyIn: Number(room.maxBuyIn) || ROOM_DEFAULTS.maxBuyIn,
+      maxSeats: Number(room.maxSeats) || ROOM_DEFAULTS.maxSeats,
       isPrivate: Boolean(room.isPrivate),
       status: hand ? 'playing' : 'waiting',
       handNumber: Number(room.handNumber) || 0,
@@ -761,7 +927,8 @@
         seatIndex: mySeat,
         isTurn,
         legalActions,
-        holeCards: mySeat !== null ? (seats[mySeat].holeCards || []) : [],
+        holeCards: mySeat !== null && seats[mySeat] ? seats[mySeat].holeCards || [] : [],
+        handHint: mySeat !== null && seats[mySeat] ? handHintFor(seats[mySeat], board) : '',
       },
     };
   }
@@ -803,13 +970,14 @@
 
     if (pathname === '/api/auth/register' && method === 'POST') {
       const username = String((body && body.username) || '').trim();
-      const email = String((body && body.email) || '').trim().toLowerCase();
+      const emailInput = String((body && body.email) || '').trim().toLowerCase();
       const displayName = String((body && body.displayName) || username).trim().slice(0, 24) || username;
       const password = String((body && body.password) || '');
       if (!/^[a-zA-Z0-9_]{3,20}$/.test(username)) {
         throw apiError('Tên đăng nhập gồm 3–20 ký tự chữ, số hoặc dấu gạch dưới.');
       }
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      // Email không còn bắt buộc — chỉ kiểm tra định dạng nếu người dùng có nhập
+      if (emailInput && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailInput)) {
         throw apiError('Email không hợp lệ.');
       }
       if (password.length < 6) {
@@ -817,16 +985,19 @@
       }
 
       const uKey = username.toLowerCase();
-      const eKey = emailKey(email);
-      const [existU, existE] = await Promise.all([
-        client.dbGet(`sf_usernames/${uKey}`),
-        client.dbGet(`sf_emails/${eKey}`),
-      ]);
+      const existU = await client.dbGet(`sf_usernames/${uKey}`);
       if (existU) throw apiError('Tên đăng nhập đã tồn tại.', 409, 'USERNAME_TAKEN');
-      if (existE) throw apiError('Email đã được đăng ký.', 409, 'EMAIL_TAKEN');
+
+      let eKey = '';
+      if (emailInput) {
+        eKey = emailKey(emailInput);
+        const existE = await client.dbGet(`sf_emails/${eKey}`);
+        if (existE) throw apiError('Email đã được đăng ký.', 409, 'EMAIL_TAKEN');
+      }
 
       const id = `u_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
       const passwordHash = await hashPassword(password);
+      const email = emailInput || `${uKey}@poker.local`;
       const user = {
         id,
         username,
@@ -844,7 +1015,7 @@
       await Promise.all([
         client.dbSet(`sf_users/${id}`, user),
         client.dbSet(`sf_usernames/${uKey}`, id),
-        client.dbSet(`sf_emails/${eKey}`, id),
+        ...(eKey ? [client.dbSet(`sf_emails/${eKey}`, id)] : []),
       ]);
 
       return { token: encodeToken(id), user: sanitizeUser(user) };
@@ -853,19 +1024,20 @@
     if (pathname === '/api/auth/login' && method === 'POST') {
       const identifier = String((body && body.identifier) || '').trim();
       const password = String((body && body.password) || '');
-      if (!identifier || !password) throw apiError('Vui lòng nhập đầy đủ thông tin đăng nhập.');
+      if (!identifier || !password) throw apiError('Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.');
 
+      // Đăng nhập chính bằng username (không phân biệt hoa/thường); vẫn hỗ trợ email cũ nếu có '@'
       const uid = identifier.includes('@')
         ? await client.dbGet(`sf_emails/${emailKey(identifier)}`)
         : await client.dbGet(`sf_usernames/${identifier.toLowerCase()}`);
-      if (!uid) throw apiError('Sai tài khoản hoặc mật khẩu.', 401, 'INVALID_CREDENTIALS');
+      if (!uid) throw apiError('Tên đăng nhập hoặc mật khẩu không đúng.', 401, 'INVALID_CREDENTIALS');
 
       const user = await client.dbGet(`sf_users/${uid}`);
-      if (!user) throw apiError('Sai tài khoản hoặc mật khẩu.', 401, 'INVALID_CREDENTIALS');
+      if (!user) throw apiError('Tên đăng nhập hoặc mật khẩu không đúng.', 401, 'INVALID_CREDENTIALS');
       if (user.status === 'locked') throw apiError('Tài khoản đã bị khóa.', 403, 'LOCKED');
 
       const ok = await verifyPassword(password, user.passwordHash);
-      if (!ok) throw apiError('Sai tài khoản hoặc mật khẩu.', 401, 'INVALID_CREDENTIALS');
+      if (!ok) throw apiError('Tên đăng nhập hoặc mật khẩu không đúng.', 401, 'INVALID_CREDENTIALS');
 
       return { token: encodeToken(user.id), user: sanitizeUser(user) };
     }
@@ -914,17 +1086,24 @@
       const user = await getCurrentUser(token);
       if (!user) throw apiError('Vui lòng đăng nhập để tạo bàn.', 401, 'UNAUTHORIZED');
       const name = String((body && body.name) || `Bàn của ${user.displayName}`).trim().slice(0, 40);
-      const smallBlind = Math.max(1, Math.floor(Number((body && body.smallBlind) || 100)));
-      const bigBlind = Math.max(smallBlind * 2, Math.floor(Number((body && body.bigBlind) || smallBlind * 2)));
-      const minBuyIn = Math.max(bigBlind * 10, Math.floor(Number((body && body.minBuyIn) || bigBlind * 20)));
-      const maxBuyIn = Math.max(minBuyIn, Math.floor(Number((body && body.maxBuyIn) || bigBlind * 200)));
-      const maxSeats = Math.min(9, Math.max(2, Math.floor(Number((body && body.maxSeats) || 6))));
+      // Form tối giản: không gửi blind/buy-in → dùng mức mặc định cố định; vẫn nhận giá trị tùy chỉnh hợp lệ
+      const optNum = (value, fallback) => {
+        if (value === undefined || value === null || value === '') return fallback;
+        const n = Math.floor(Number(value));
+        return Number.isFinite(n) ? n : fallback;
+      };
+      const smallBlind = Math.max(1, optNum(body && body.smallBlind, ROOM_DEFAULTS.smallBlind));
+      const bigBlind = Math.max(smallBlind * 2, optNum(body && body.bigBlind, smallBlind === ROOM_DEFAULTS.smallBlind ? ROOM_DEFAULTS.bigBlind : smallBlind * 2));
+      const minBuyIn = Math.max(bigBlind, optNum(body && body.minBuyIn, Math.max(ROOM_DEFAULTS.minBuyIn, bigBlind * 50)));
+      const maxBuyIn = Math.max(minBuyIn, optNum(body && body.maxBuyIn, Math.max(ROOM_DEFAULTS.maxBuyIn, bigBlind * 200)));
+      const maxSeats = Math.min(9, Math.max(2, optNum(body && body.maxSeats, ROOM_DEFAULTS.maxSeats)));
       const password = String((body && body.password) || '').trim();
       const id = Date.now() % 1000000000;
+      const displayName = name || `Bàn #${id}`;
 
       const room = {
         id,
-        name: name || `Bàn #${id}`,
+        name: displayName,
         hostId: user.id,
         hostName: user.displayName,
         smallBlind,
@@ -941,13 +1120,17 @@
         seats: [],
         hand: null,
         lastResult: null,
+        chatSeq: 1,
         chat: [
           {
+            id: 1,
             type: 'system',
-            text: `Phòng "${name}" đã được tạo bởi ${user.displayName}.`,
+            text: `Phòng "${displayName}" đã được tạo bởi ${user.displayName}.`,
             at: nowIso(),
           },
         ],
+        presence: {},
+        refunds: {},
       };
       await client.dbSet(`sf_rooms/${id}`, room);
       return { room: toLobbyInfo(room) };
@@ -1059,6 +1242,228 @@
       }
     };
 
+    let presenceTimer = null;
+    let watchdogTimer = null;
+    let lobbySweepTimer = null;
+    let lastRoomSig = '';
+    let lastChatSeq = 0;
+    let lastUserBalance = null;
+    let leavingRoomFlag = false;
+    let myUserId = null;
+
+    /** Gán id tăng dần cho tin nhắn chat để client phát hiện tin mới qua watch RTDB. */
+    const appendChatEntry = (room, entry) => {
+      if (!Array.isArray(room.chat)) room.chat = [];
+      room.chat.forEach((m, i) => {
+        if (m && (m.id === undefined || m.id === null)) m.id = i + 1;
+      });
+      const seq = Math.max(Number(room.chatSeq) || 0, ...room.chat.map((m) => Number(m.id) || 0)) + 1;
+      const msg = { id: seq, at: nowIso(), ...entry };
+      room.chatSeq = seq;
+      room.chat.push(msg);
+      if (room.chat.length > MAX_CHAT) room.chat.splice(0, room.chat.length - MAX_CHAT);
+      return msg;
+    };
+
+    /**
+     * Hoàn chip (room.refunds) về tài khoản người chơi và tự xóa phòng khi rỗng
+     * (không còn ghế, không còn ai theo dõi, không có ván). Serverless không có server riêng
+     * nên client nào thực hiện thay đổi phòng sẽ hoàn tất các bước này.
+     */
+    const settleRoom = async (client, roomId, room) => {
+      if (!room || typeof room !== 'object') return null;
+      const refunds = room.refunds && typeof room.refunds === 'object' ? room.refunds : null;
+      if (refunds && Object.keys(refunds).length) {
+        let mineCredited = false;
+        for (const [uid, amt] of Object.entries(refunds)) {
+          const add = Math.floor(Number(amt) || 0);
+          if (add <= 0) continue;
+          try {
+            const u = await client.dbGet(`sf_users/${uid}`);
+            if (u) {
+              await client.dbUpdate(`sf_users/${uid}`, { balance: (Number(u.balance) || 0) + add });
+              if (String(uid) === String(myUserId)) mineCredited = true;
+            }
+          } catch (_) {
+            // bỏ qua
+          }
+        }
+        try { await client.dbRemove(`sf_rooms/${roomId}/refunds`); } catch (_) { /* bỏ qua */ }
+        // Cập nhật số dư hiển thị ngay trên client vừa được hoàn chip
+        if (mineCredited && myUserId) {
+          try {
+            const fresh = await client.dbGet(`sf_users/${myUserId}`);
+            if (fresh) emitLocal('account:update', sanitizeUser(fresh));
+          } catch (_) { /* bỏ qua */ }
+        }
+      }
+      // Phòng rỗng → xóa khỏi RTDB (sảnh sẽ tự cập nhật qua watch sf_rooms)
+      if (!room.hand) {
+        const seats = normalizeSeats(room.seats, room.maxSeats || ROOM_DEFAULTS.maxSeats);
+        const seated = seats.some(Boolean);
+        const presence = room.presence && typeof room.presence === 'object' ? room.presence : {};
+        const watching = Object.keys(presence).length > 0;
+        if (!seated && !watching) {
+          try { await client.dbRemove(`sf_rooms/${roomId}`); } catch (_) { /* bỏ qua */ }
+          return null;
+        }
+      }
+      return room;
+    };
+
+    /** Ghi heartbeat presence của chính client vào phòng (dùng phát hiện ghost player). */
+    const writePresence = async (roomId, uid) => {
+      if (!roomId || !uid) return;
+      try {
+        const client = await waitForFirebase();
+        await client.dbTransaction(`sf_rooms/${roomId}`, (cur) => {
+          if (!cur || typeof cur !== 'object') return undefined;
+          if (!cur.presence || typeof cur.presence !== 'object') cur.presence = {};
+          cur.presence[uid] = Date.now();
+          return cur;
+        });
+      } catch (_) {
+        // bỏ qua
+      }
+    };
+
+    const removePresence = async (roomId, uid) => {
+      if (!roomId || !uid) return;
+      try {
+        const client = await waitForFirebase();
+        await client.dbRemove(`sf_rooms/${roomId}/presence/${uid}`);
+      } catch (_) {
+        // bỏ qua
+      }
+    };
+
+    const handleFinished = async (client, roomId, finished, room) => {
+      if (finished) recordHandHistory(client, roomId, finished);
+      await settleRoom(client, roomId, room);
+    };
+
+    /**
+     * Nhịp watchdog chạy trên mọi client đang ở trong phòng:
+     *  - Presence quá DISCONNECT_GRACE_MS → ép úp bài + thu hồi ghế + hoàn chip (ghost player).
+     *  - Hết giờ lượt → tự động Check/Fold + gắn nhãn AFK (afkStrikes chốt ở cuối ván).
+     *  - Tự úp người mất kết nối / xin rời đang đến lượt.
+     */
+    const runWatchdogTick = async (roomId) => {
+      if (!roomId || activeRoomId !== Number(roomId) || leavingRoomFlag) return;
+      const now = Date.now();
+      let finished = null;
+      let tx;
+      try {
+        const client = await waitForFirebase();
+        tx = await client.dbTransaction(`sf_rooms/${roomId}`, (cur) => {
+          if (!cur || typeof cur !== 'object') return undefined;
+          let changed = false;
+          const maxSeats = cur.maxSeats || ROOM_DEFAULTS.maxSeats;
+          let seats = normalizeSeats(cur.seats, maxSeats);
+          const presence = cur.presence && typeof cur.presence === 'object' ? { ...cur.presence } : {};
+          const pushSys = (text) => {
+            if (!Array.isArray(cur.chat)) cur.chat = [];
+            let seq = Number(cur.chatSeq) || 0;
+            for (const m of cur.chat) seq = Math.max(seq, Number(m && m.id) || 0);
+            seq += 1;
+            cur.chatSeq = seq;
+            cur.chat.push({ id: seq, type: 'system', text, at: nowIso() });
+            if (cur.chat.length > MAX_CHAT) cur.chat.splice(0, cur.chat.length - MAX_CHAT);
+            changed = true;
+          };
+          const addRefund = (uid, amt) => {
+            const add = Number(amt) || 0;
+            if (!uid || add <= 0) return;
+            if (!cur.refunds || typeof cur.refunds !== 'object') cur.refunds = {};
+            cur.refunds[uid] = (Number(cur.refunds[uid]) || 0) + add;
+            changed = true;
+          };
+
+          // 0) Người chơi quay lại (presence mới) → xóa cờ mất kết nối
+          for (const p of seats) {
+            if (!p || !p.disconnected || p.leaveAfterHand) continue;
+            const ts = Number(presence[p.userId]) || 0;
+            if (ts && now - ts <= DISCONNECT_GRACE_MS) {
+              p.disconnected = false;
+              p.sittingOut = false;
+              changed = true;
+            }
+          }
+
+          // 1) Dọn người mất kết nối quá thời gian giữ ghế (ghost player)
+          for (const key of Object.keys(presence)) {
+            const ts = Number(presence[key]) || 0;
+            if (now - ts <= DISCONNECT_GRACE_MS) continue;
+            delete presence[key];
+            changed = true;
+            let idx = seats.findIndex((p) => p && p.userId === key);
+            if (idx < 0) continue;
+            let p = seats[idx];
+            const firstTime = !p.disconnected && !p.leaveAfterHand;
+            p.disconnected = true;
+            p.sittingOut = true;
+            p.leaveAfterHand = true;
+            changed = true;
+            if (firstTime) pushSys(`${p.displayName} đã mất kết nối quá lâu và rời bàn.`);
+            // Đang trong ván → ép úp ngay; ghế được gỡ + hoàn chip ở cuối ván (finishHand)
+            if (cur.hand && p.inHand && !p.folded) {
+              cur.seats = seats;
+              const res = forceFoldPlayer(cur, idx);
+              if (res) finished = res;
+              seats = normalizeSeats(cur.seats, maxSeats);
+              idx = seats.findIndex((q) => q && q.userId === key);
+              p = idx >= 0 ? seats[idx] : null;
+            }
+            // Không còn trong ván → thu hồi ghế + hoàn chip ngay
+            if (p && !(cur.hand && p.inHand)) {
+              if (Number(p.stack) > 0) addRefund(p.userId, p.stack);
+              seats[idx] = null;
+              changed = true;
+            }
+          }
+
+          // 2) Hết giờ lượt → tự động Check/Fold và gắn nhãn AFK
+          if (cur.hand && cur.hand.turnDeadline && now >= Number(cur.hand.turnDeadline)) {
+            const res = autoActOnTimeout(cur);
+            if (res) finished = res;
+            changed = true;
+            seats = normalizeSeats(cur.seats, maxSeats);
+          }
+
+          // 3) Ép úp những người mất kết nối / xin rời đang đến lượt
+          if (cur.hand) {
+            const res = processForcedFolds(cur);
+            if (res) finished = res;
+            seats = normalizeSeats(cur.seats, maxSeats);
+          }
+
+          // 4) Dọn ghế mất kết nối còn sót khi không có ván
+          if (!cur.hand) {
+            for (let i = 0; i < seats.length; i += 1) {
+              const p = seats[i];
+              if (!p || !p.disconnected) continue;
+              // Chỉ dọn khi presence đã mất (đã bị xóa ở trên) — tránh đuổi người vừa reconnect
+              if (presence[p.userId]) continue;
+              if (Number(p.stack) > 0) addRefund(p.userId, p.stack);
+              pushSys(`${p.displayName} đã rời bàn.`);
+              seats[i] = null;
+              changed = true;
+            }
+          }
+
+          cur.seats = seats;
+          cur.presence = presence;
+          return changed ? cur : undefined;
+        });
+      } catch (_) {
+        return;
+      }
+      const snap = tx && tx.snapshot ? tx.snapshot.val() : null;
+      if (!snap) return;
+      if (finished) recordHandHistory(client, roomId, finished);
+      await settleRoom(client, roomId, snap);
+    };
+
     const maybeScheduleAutoStart = (room) => {
       clearAutoTimer();
       if (!room || room.hand || activeRoomId !== Number(room.id)) return;
@@ -1068,16 +1473,21 @@
 
       const delay = room.nextHandAt ? Math.max(800, room.nextHandAt - Date.now()) : START_DELAY_MS;
       autoTimer = setTimeout(async () => {
+        autoTimer = null;
         try {
           const client = await waitForFirebase();
+          let finished = null;
           const tx = await client.dbTransaction(`sf_rooms/${room.id}`, (cur) => {
-            if (!cur || cur.hand) return cur;
+            if (!cur || cur.hand) return undefined;
             const s = normalizeSeats(cur.seats, cur.maxSeats);
-            if (eligibleSeatsForHand(s).length < 2) return cur;
+            if (eligibleSeatsForHand(s).length < 2) return undefined;
             const ok = startNewHand(cur);
-            return ok ? cur : cur;
+            if (!ok) return undefined;
+            finished = processForcedFolds(cur) || null;
+            return cur;
           });
-          void tx;
+          const snap = tx && tx.snapshot ? tx.snapshot.val() : null;
+          if (snap) await handleFinished(client, room.id, finished, snap);
         } catch (_) {
           // bỏ qua
         }
@@ -1087,25 +1497,93 @@
     const subscribeLobby = async () => {
       if (lobbyUnsub) return;
       const client = await waitForFirebase();
+      let rawRooms = null;
+      let lastSig = '';
+      const sweeping = new Set();
+      /** Xóa phòng bỏ hoang khỏi RTDB, hoàn chip còn lại trên ghế về số dư người chơi. */
+      const sweepStaleRoom = async (room) => {
+        const rid = Number(room.id);
+        if (sweeping.has(rid)) return;
+        sweeping.add(rid);
+        try {
+          const seats = normalizeSeats(room.seats, room.maxSeats || ROOM_DEFAULTS.maxSeats);
+          for (const p of seats) {
+            if (!p || !p.userId) continue;
+            const refund = Math.floor(Number(p.stack) || 0) + Math.floor(Number(p.committed) || 0);
+            if (refund <= 0) continue;
+            try {
+              const u = await client.dbGet(`sf_users/${p.userId}`);
+              if (u) await client.dbUpdate(`sf_users/${p.userId}`, { balance: (Number(u.balance) || 0) + refund });
+            } catch (_) { /* bỏ qua */ }
+          }
+          await client.dbRemove(`sf_rooms/${rid}`);
+        } catch (_) {
+          // bỏ qua
+        } finally {
+          setTimeout(() => sweeping.delete(rid), 5000);
+        }
+      };
+      const compute = () => {
+        const now = Date.now();
+        const list = [];
+        const stale = [];
+        const rooms = rawRooms && typeof rawRooms === 'object' ? rawRooms : {};
+        for (const key of Object.keys(rooms)) {
+          const room = rooms[key];
+          if (!room || room.id === undefined) continue;
+          const presence = room.presence && typeof room.presence === 'object' ? room.presence : {};
+          const hasFresh = Object.values(presence).some((ts) => now - (Number(ts) || 0) <= DISCONNECT_GRACE_MS);
+          const hasSeated = normalizeSeats(room.seats, room.maxSeats || ROOM_DEFAULTS.maxSeats).some(Boolean);
+          const createdAt = Date.parse(room.createdAt || 0) || 0;
+          // Phòng bỏ hoang: mọi người đã mất kết nối/đóng tab (hoặc tạo xong không vào) quá thời gian giữ ghế
+          if (!hasFresh && Number(room.id) !== activeRoomId && (hasSeated || (createdAt && now - createdAt > DISCONNECT_GRACE_MS))) {
+            stale.push(room);
+            continue;
+          }
+          list.push(toLobbyInfo(room));
+        }
+        list.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+        for (const room of stale) sweepStaleRoom(room);
+        const sig = list.map((r) => `${r.id}:${r.playerCount}:${r.status}:${r.handNumber}:${r.chatSeq || 0}`).join('|');
+        if (sig !== lastSig) {
+          lastSig = sig;
+          emitLocal('lobby:update', list);
+        }
+      };
       lobbyUnsub = client.watch('sf_rooms', (raw) => {
-        const list = raw
-          ? Object.values(raw)
-              .filter((r) => r && r.id !== undefined)
-              .map(toLobbyInfo)
-              .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-          : [];
-        emitLocal('lobby:update', list);
+        rawRooms = raw;
+        compute();
       });
+      if (lobbySweepTimer) clearInterval(lobbySweepTimer);
+      lobbySweepTimer = setInterval(() => {
+        if (rawRooms) compute();
+      }, 3000);
+    };
+
+    const stopRoomLoops = () => {
+      if (presenceTimer) {
+        clearInterval(presenceTimer);
+        presenceTimer = null;
+      }
+      if (watchdogTimer) {
+        clearInterval(watchdogTimer);
+        watchdogTimer = null;
+      }
     };
 
     const unsubscribeRoom = () => {
       clearAutoTimer();
+      stopRoomLoops();
+      const oldId = activeRoomId;
       if (roomUnsub) {
         try { roomUnsub(); } catch (_) { /* bỏ qua */ }
         roomUnsub = null;
       }
       activeRoomId = null;
       currentRoomData = null;
+      lastRoomSig = '';
+      lastChatSeq = 0;
+      return oldId;
     };
 
     const socket = {
@@ -1137,11 +1615,18 @@
       disconnect() {
         connected = false;
         clearAutoTimer();
+        if (lobbySweepTimer) {
+          clearInterval(lobbySweepTimer);
+          lobbySweepTimer = null;
+        }
         if (lobbyUnsub) {
           try { lobbyUnsub(); } catch (_) { /* bỏ qua */ }
           lobbyUnsub = null;
         }
+        const oldId = activeRoomId;
+        const oldUid = myUserId;
         unsubscribeRoom();
+        if (oldId && oldUid) removePresence(oldId, oldUid);
         emitLocal('disconnect');
       },
       async emit(event, payload, cb) {
@@ -1170,10 +1655,52 @@
             }
             unsubscribeRoom();
             activeRoomId = roomId;
+            myUserId = user.id;
+            leavingRoomFlag = false;
             currentRoomData = room;
+            lastChatSeq = Array.isArray(room.chat)
+              ? room.chat.reduce((mx, m) => Math.max(mx, Number(m && m.id) || 0), 0)
+              : 0;
+            // Đánh dấu hiện diện + chạy vòng kiểm tra ghost/AFK cho phòng này
+            writePresence(roomId, user.id);
+            if (presenceTimer) clearInterval(presenceTimer);
+            presenceTimer = setInterval(() => {
+              if (activeRoomId === roomId && myUserId) writePresence(roomId, myUserId);
+            }, PRESENCE_HEARTBEAT_MS);
+            if (watchdogTimer) clearInterval(watchdogTimer);
+            watchdogTimer = setInterval(() => {
+              if (activeRoomId === roomId) runWatchdogTick(roomId);
+            }, 1500);
             roomUnsub = client.watch(`sf_rooms/${roomId}`, async (live) => {
-              if (!live) return;
+              // Phòng bị xóa khỏi RTDB (hết người / bị dọn) → báo client về sảnh
+              if (!live) {
+                if (activeRoomId !== roomId) return;
+                setTimeout(() => {
+                  if (activeRoomId !== roomId) return;
+                  unsubscribeRoom();
+                  emitLocal('room:closed', {
+                    code: 'ROOM_CLOSED',
+                    message: 'Phòng chơi đã đóng do không còn người chơi.',
+                  });
+                }, 0);
+                return;
+              }
               currentRoomData = live;
+              // Phát các tin nhắn chat mới (kể cả tin hệ thống) tới giao diện
+              const chat = Array.isArray(live.chat) ? live.chat : [];
+              if (chat.length) {
+                let maxId = lastChatSeq;
+                for (const m of chat) {
+                  const id = Number(m && m.id) || 0;
+                  if (id > lastChatSeq) emitLocal('room:chat', m);
+                  if (id > maxId) maxId = id;
+                }
+                lastChatSeq = maxId;
+              }
+              // Nếu ván vừa kết thúc ở client khác mà còn chip chờ hoàn (refunds) → hoàn nốt
+              if (live.refunds && typeof live.refunds === 'object' && Object.keys(live.refunds).length) {
+                settleRoom(client, roomId, live);
+              }
               const u = await getCurrentUser(getToken());
               emitLocal('room:state', toClientRoomState(live, u));
               maybeScheduleAutoStart(live);
@@ -1231,19 +1758,27 @@
               folded: false,
               allIn: false,
               sittingOut: false,
+              disconnected: false,
+              afk: false,
+              afkStrikes: 0,
+              timedOutThisHand: false,
               leaveAfterHand: false,
               lastAction: null,
               revealed: false,
               handName: null,
+              bestCards: [],
               holeCards: [],
               actedThisRound: false,
             };
 
             const newBalance = Number(user.balance) - buyIn;
             await client.dbUpdate(`sf_users/${user.id}`, { balance: newBalance });
-            const chat = Array.isArray(room.chat) ? room.chat.slice(-(MAX_CHAT - 1)) : [];
-            chat.push({ type: 'system', text: `${user.displayName} đã ngồi ghế #${seatIdx + 1} (${buyIn.toLocaleString('vi-VN')} chip).`, at: nowIso() });
-            await client.dbUpdate(`sf_rooms/${roomId}`, { seats, chat });
+            appendChatEntry(room, {
+              type: 'system',
+              text: `${user.displayName} đã ngồi ghế #${seatIdx + 1} (${buyIn.toLocaleString('vi-VN')} chip).`,
+            });
+            await client.dbUpdate(`sf_rooms/${roomId}`, { seats, chat: room.chat, chatSeq: room.chatSeq });
+            writePresence(roomId, user.id);
             emitLocal('account:update', sanitizeUser({ ...user, balance: newBalance }));
             reply({ ok: true, seatIndex: seatIdx });
             return;
@@ -1251,35 +1786,69 @@
 
           if (event === 'room:stand' || event === 'room:leave') {
             const roomId = Number((payload && payload.roomId) || activeRoomId);
+            let pending = false;
             if (roomId) {
+              if (event === 'room:leave') {
+                // Rời hẳn phòng: ngừng theo dõi + xóa presence trước khi dọn phòng
+                leavingRoomFlag = true;
+                if (activeRoomId === roomId) unsubscribeRoom();
+                await removePresence(roomId, user.id);
+              }
               const room = await client.dbGet(`sf_rooms/${roomId}`);
               if (room) {
-                const seats = normalizeSeats(room.seats, room.maxSeats);
+                const maxSeats = room.maxSeats || ROOM_DEFAULTS.maxSeats;
+                let seats = normalizeSeats(room.seats, maxSeats);
                 const idx = seats.findIndex((p) => p && p.userId === user.id);
+                let finished = null;
+                let instantRefund = false;
                 if (idx >= 0) {
                   const p = seats[idx];
-                  const refund = Number(p.stack) || 0;
-                  seats[idx] = null;
-                  const newBalance = Number(user.balance) + refund;
-                  await client.dbUpdate(`sf_users/${user.id}`, { balance: newBalance });
-                  const chat = Array.isArray(room.chat) ? room.chat.slice(-(MAX_CHAT - 1)) : [];
-                  chat.push({ type: 'system', text: `${user.displayName} đã rời bàn.`, at: nowIso() });
-                  let finished = null;
-                  room.seats = seats;
-                  room.chat = chat;
                   if (room.hand && p.inHand && !p.folded) {
-                    const alive = seats.filter((s) => s && s.inHand && !s.folded);
-                    if (alive.length <= 1) finished = finishHand(room, true);
-                    else if (Number(room.hand.currentTurnSeat) === idx) finished = advanceStreetOrFinish(room);
+                    // Đang trong ván: ép úp NGAY, ghế được gỡ + hoàn chip khi ván kết thúc
+                    p.leaveAfterHand = true;
+                    if (event === 'room:leave') p.disconnected = true;
+                    room.seats = seats;
+                    finished = forceFoldPlayer(room, idx) || null;
+                    seats = normalizeSeats(room.seats, maxSeats);
+                    const still = seats[idx];
+                    if (still && still.leaveAfterHand && room.hand) {
+                      pending = true;
+                      appendChatEntry(room, {
+                        type: 'system',
+                        text: `${user.displayName} đã úp bài và sẽ rời bàn khi ván kết thúc.`,
+                      });
+                    }
+                    if (finished) recordHandHistory(client, roomId, finished);
+                  } else {
+                    // Ngoài ván: thu hồi ghế + hoàn chip ngay
+                    const refund = Math.floor(Number(p.stack) || 0);
+                    seats[idx] = null;
+                    if (refund > 0) {
+                      const newBalance = (Number(user.balance) || 0) + refund;
+                      await client.dbUpdate(`sf_users/${user.id}`, { balance: newBalance });
+                      emitLocal('account:update', sanitizeUser({ ...user, balance: newBalance }));
+                      instantRefund = true;
+                    }
+                    appendChatEntry(room, { type: 'system', text: `${user.displayName} đã rời bàn.` });
                   }
-                  await client.dbSet(`sf_rooms/${roomId}`, room);
-                  if (finished) recordHandHistory(client, roomId, finished);
-                  emitLocal('account:update', sanitizeUser({ ...user, balance: newBalance }));
                 }
+                seats = normalizeSeats(room.seats, maxSeats);
+                room.seats = seats;
+                await client.dbSet(`sf_rooms/${roomId}`, room);
+                // Hoàn tất: trả refunds + xóa phòng nếu rỗng (không ghế, không người theo dõi)
+                await settleRoom(client, roomId, room);
+                if (pending) {
+                  const fresh = await client.dbGet(`sf_users/${user.id}`);
+                  if (fresh) emitLocal('account:update', sanitizeUser(fresh));
+                }
+                void instantRefund;
               }
             }
-            if (event === 'room:leave') unsubscribeRoom();
-            reply({ ok: true, pending: false });
+            if (event === 'room:leave') {
+              leavingRoomFlag = false;
+              if (activeRoomId === roomId) unsubscribeRoom();
+            }
+            reply({ ok: true, pending });
             return;
           }
 
@@ -1290,10 +1859,20 @@
             const seats = normalizeSeats(room.seats, room.maxSeats);
             const seatIdx = seats.findIndex((p) => p && p.userId === user.id);
             if (seatIdx < 0) return reply({ ok: false, error: 'Bạn chưa ngồi trên bàn.' });
+            // Hành động thủ công → người chơi không còn bị coi là AFK
+            const me = seats[seatIdx];
+            if (me) {
+              me.afk = false;
+              me.afkStrikes = 0;
+              me.timedOutThisHand = false;
+              me.disconnected = false;
+              room.seats = seats;
+            }
             const res = applyAction(room, seatIdx, payload.action, payload.amount);
             if (res.error) return reply({ ok: false, error: res.error });
             await client.dbSet(`sf_rooms/${roomId}`, room);
             if (res.finished) recordHandHistory(client, roomId, res.finished);
+            await settleRoom(client, roomId, room);
             reply({ ok: true });
             return;
           }
@@ -1304,17 +1883,15 @@
             if (!text) return reply({ ok: false, error: 'Tin nhắn trống.' });
             const room = await client.dbGet(`sf_rooms/${roomId}`);
             if (!room) return reply({ ok: false, error: 'Không tìm thấy phòng.' });
-            const msg = {
+            // Tin nhắn sẽ được phát tới mọi client qua watch RTDB (tránh trùng lặp với emitLocal)
+            appendChatEntry(room, {
               type: 'user',
+              userId: user.id,
               displayName: user.displayName,
               avatar: user.avatar || '♠',
               text,
-              at: nowIso(),
-            };
-            const chat = Array.isArray(room.chat) ? room.chat.slice(-(MAX_CHAT - 1)) : [];
-            chat.push(msg);
-            await client.dbUpdate(`sf_rooms/${roomId}`, { chat });
-            emitLocal('room:chat', msg);
+            });
+            await client.dbUpdate(`sf_rooms/${roomId}`, { chat: room.chat, chatSeq: room.chatSeq });
             reply({ ok: true });
             return;
           }

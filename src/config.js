@@ -67,7 +67,10 @@ const config = {
   JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || '7d',
   STARTING_CHIPS: toInt(process.env.STARTING_CHIPS, 100000),
   TURN_TIME_MS: Math.max(5000, toInt(process.env.TURN_TIME_MS, 30000)),
-  DISCONNECT_GRACE_MS: Math.max(1000, toInt(process.env.DISCONNECT_GRACE_MS, 60000)),
+  // Thời gian giữ ghế tối đa khi người chơi mất kết nối / đóng tab (mặc định 12 giây)
+  DISCONNECT_GRACE_MS: Math.max(1000, toInt(process.env.DISCONNECT_GRACE_MS, 12000)),
+  // Số ván liên tiếp hết giờ không phản hồi → tự động rời ghế (AFK)
+  AFK_LEAVE_AFTER: Math.max(2, toInt(process.env.AFK_LEAVE_AFTER, 2)),
   NEXT_HAND_DELAY_MS: Math.max(0, toInt(process.env.NEXT_HAND_DELAY_MS, 5000)),
   // Dùng cho test tự động để rút ngắn thời gian chờ
   START_DELAY_MS: Math.max(0, toInt(process.env.START_DELAY_MS, 2500)),
@@ -80,6 +83,13 @@ const config = {
   CORS_ORIGINS: parseOrigins(process.env.CORS_ORIGINS),
   // Firebase Realtime Database (server ghi bằng Admin SDK, client chỉ đọc)
   FIREBASE_DATABASE_URL: (process.env.FIREBASE_DATABASE_URL || '').trim(),
+  // Mức cược mặc định cố định cho mọi phòng mới (form tạo phòng chỉ còn tên, số ghế, mật khẩu)
+  ROOM_DEFAULTS: Object.freeze({
+    smallBlind: 10,
+    bigBlind: 20,
+    minBuyIn: 1000,
+    maxBuyIn: 4000,
+  }),
 };
 
 module.exports = config;

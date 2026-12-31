@@ -268,6 +268,85 @@ test('chỉ người chơi đủ điều kiện (stack > 0, không sittingOut) m
   assert.equal(engine.hand.bbSeat, 1);
 });
 
+test('getLegalActions: đủ trường cho nút tăng cược nhanh (minRaiseTo/maxRaiseTo/canAllIn/allInIsCall)', () => {
+  const engine = makeEngine({ stacks: [1000, 500], blinds: [10, 20] });
+  engine.startHand();
+  const legal = engine.getLegalActions(0);
+  assert.equal(legal.canCheck, false);
+  assert.equal(legal.canCall, true);
+  assert.equal(legal.callAmount, 10);
+  assert.equal(legal.currentBet, 20);
+  assert.equal(legal.minRaiseTo, 40); // currentBet 20 + minRaise 20
+  assert.equal(legal.maxRaiseTo, 1000); // bet 10 + stack 990
+  assert.equal(legal.canAllIn, true);
+  assert.equal(legal.allInIsCall, false);
+  assert.equal(legal.stack, 990);
+  // Không phải lượt của người chơi khác → null
+  assert.equal(engine.getLegalActions(1), null);
+});
+
+test('forceFoldSeat: ép úp bất kể lượt, chuyển lượt khi còn nhiều người và kết thúc ván khi còn 1 người', () => {
+  // A) Bàn 4 người: Dealer seat0, SB seat1, BB seat2, seat3 (UTG) đi trước preflop
+  const e1 = makeEngine({ stacks: [1000, 1000, 1000, 1000] });
+  e1.startHand();
+  assert.equal(e1.hand.currentTurnSeat, 3);
+  // Ép úp người ĐANG đến lượt (seat 3) → chuyển lượt sang seat 0, ván tiếp tục
+  const r1 = e1.forceFoldSeat(3);
+  assert.equal(r1.handEnded, false);
+  assert.equal(e1.seats[3].folded, true);
+  assert.equal(e1.seats[3].lastAction, 'fold');
+  assert.equal(e1.hand.currentTurnSeat, 0);
+  // Ép úp người CHƯA đến lượt (seat 1 - SB) → vẫn đến lượt seat 0, ván tiếp tục
+  const r2 = e1.forceFoldSeat(1);
+  assert.equal(r2.handEnded, false);
+  assert.equal(e1.seats[1].folded, true);
+  assert.equal(e1.hand.currentTurnSeat, 0);
+  // seat 0 call, seat 2 check → sang flop, lượt đi tiếp mà không kẹt ở người đã úp
+  e1.act(0, 'call');
+  assert.equal(e1.hand.currentTurnSeat, 2);
+  e1.act(2, 'check');
+  assert.equal(e1.hand.street, 'flop');
+  assert.ok([0, 2].includes(e1.hand.currentTurnSeat));
+  // Ép úp seat 0 khi không đến lượt → chỉ còn seat 2 → kết thúc ván ngay
+  const r3 = e1.forceFoldSeat(0);
+  assert.equal(r3.handEnded, true);
+  assert.equal(e1.hand, null);
+  assert.equal(r3.result.winners[0].seat, 2);
+
+  // B) Heads-up: ép úp người đang đến lượt → chỉ còn 1 người → kết thúc ván, trao pot
+  const e2 = makeEngine({ stacks: [1000, 1000], blinds: [10, 20] });
+  e2.startHand();
+  const end = e2.forceFoldSeat(0);
+  assert.equal(end.handEnded, true);
+  assert.equal(e2.hand, null);
+  assert.equal(end.result.street, 'fold');
+  assert.equal(end.result.winners.length, 1);
+  assert.equal(end.result.winners[0].seat, 1);
+  assert.equal(e2.seats[1].stack, 1010); // 1000 - 20 + 30
+  assert.equal(end.result.winners[0].revealed, false);
+
+  // C) Ghế trống / đã fold / không còn ván → không làm gì, trả handEnded: false
+  const e3 = makeEngine({ stacks: [1000, 1000], blinds: [10, 20] });
+  e3.startHand();
+  assert.equal(e3.forceFoldSeat(5).handEnded, false);
+  const done = e3.act(0, 'fold'); // hết ván
+  assert.equal(done.handEnded, true);
+  assert.equal(e3.forceFoldSeat(0).handEnded, false);
+  assert.equal(e3.forceFoldSeat(1).handEnded, false);
+});
+
+test('ván mới reset timedOutThisHand nhưng giữ chuỗi afkStrikes và nhãn afk', () => {
+  const engine = makeEngine({ stacks: [1000, 1000], blinds: [10, 20] });
+  engine.seats[0].afkStrikes = 1;
+  engine.seats[0].afk = true;
+  engine.seats[0].timedOutThisHand = true;
+  engine.startHand();
+  assert.equal(engine.seats[0].timedOutThisHand, false);
+  assert.equal(engine.seats[0].afkStrikes, 1);
+  assert.equal(engine.seats[0].afk, true);
+  assert.equal(engine.seats[1].timedOutThisHand, false);
+});
+
 test('all-in ngắn hơn blind vẫn được xử lý và side pot chính xác', () => {
   const engine = makeEngine({ stacks: [200, 8, 200], blinds: [10, 20] });
   engine.startHand();

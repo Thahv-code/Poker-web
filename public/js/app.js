@@ -373,6 +373,28 @@
       if (!msg || !state.currentRoom || state.view !== 'table') return;
       PokerTable.appendChat(msg);
     });
+
+    // Phòng đã bị xóa (rỗng) hoặc không còn tồn tại (chế độ serverless / máy chủ đóng phòng)
+    socket.on('room:closed', () => {
+      if (state.view !== 'table' || !state.currentRoom) return;
+      handleRoomClosed('Phòng chơi đã đóng do không còn người chơi.');
+    });
+  }
+
+  /** Đưa người chơi về sảnh khi phòng hiện tại không còn tồn tại. */
+  function handleRoomClosed(message) {
+    PokerTable.close();
+    unsubscribeRoomRealtime();
+    state.currentRoom = null;
+    state.currentRoomPassword = null;
+    state.history = [];
+    $('table-view').classList.remove('side-open', 'side-collapsed');
+    setView('lobby');
+    renderHeader();
+    renderLobby();
+    subscribeLobbyRealtime();
+    refreshRooms(true);
+    if (message) UI.toast(message, 'warning');
   }
 
   function disconnectSocket() {
@@ -477,7 +499,7 @@
     const identifier = $('login-identifier').value.trim();
     const password = $('login-password').value;
     if (!identifier || !password) {
-      showFormError('login-error', 'Vui lòng nhập đầy đủ tên đăng nhập/email và mật khẩu.');
+      showFormError('login-error', 'Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.');
       return;
     }
     const btn = $('login-submit');
@@ -502,17 +524,12 @@
     e.preventDefault();
     hideFormError('register-error');
     const username = $('reg-username').value.trim();
-    const email = $('reg-email').value.trim();
     const displayName = $('reg-display-name').value.trim();
     const password = $('reg-password').value;
     const confirm = $('reg-confirm').value;
 
     if (!/^[a-zA-Z0-9_]{3,20}$/.test(username)) {
       showFormError('register-error', 'Tên đăng nhập gồm 3–20 ký tự chữ, số hoặc dấu gạch dưới (không dấu cách).');
-      return;
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
-      showFormError('register-error', 'Email không hợp lệ.');
       return;
     }
     if (password.length < 6) {
@@ -529,7 +546,7 @@
     try {
       const data = await API.post(
         '/api/auth/register',
-        { username, email, password, displayName: displayName || username },
+        { username, password, displayName: displayName || username },
         { auth: false }
       );
       API.setToken(data.token);
@@ -1115,7 +1132,7 @@
       const ok = await UI.confirm({
         title: 'Rời bàn chơi?',
         message: inActiveHand
-          ? 'Bạn đang trong một ván bài. Hệ thống sẽ tự động úp bài và rời bàn ngay khi ván kết thúc; chip còn lại sẽ được hoàn về số dư.'
+          ? 'Bạn đang trong một ván bài. Hệ thống sẽ tự động úp bài NGAY và rời bàn khi ván kết thúc; chip còn lại sẽ được hoàn về số dư.'
           : 'Bạn sẽ đứng dậy khỏi ghế. Toàn bộ chip còn lại trên bàn sẽ được hoàn về số dư tài khoản.',
         confirmText: 'Rời bàn',
         cancelText: 'Ở lại',
@@ -1154,7 +1171,7 @@
     if (seat && s.hand && seat.inHand && !seat.folded && !seat.leaveAfterHand) {
       const ok = await UI.confirm({
         title: 'Đứng dậy giữa ván?',
-        message: 'Bạn sẽ tự động úp bài và rời bàn sau khi ván hiện tại kết thúc. Chip còn lại được hoàn về số dư.',
+        message: 'Bạn sẽ tự động úp bài ngay và rời bàn sau khi ván hiện tại kết thúc. Chip còn lại được hoàn về số dư.',
         confirmText: 'Đứng dậy',
         cancelText: 'Ở lại',
         danger: true,
@@ -1300,41 +1317,22 @@
 
   function showCreateRoom() {
     if (!state.user) return;
-    const presets = [
-      { sb: 5, bb: 10 },
-      { sb: 10, bb: 20 },
-      { sb: 25, bb: 50 },
-      { sb: 50, bb: 100 },
-      { sb: 100, bb: 200 },
-      { sb: 500, bb: 1000 },
-    ];
     const defaultName = `Bàn của ${state.user.displayName}`.slice(0, 40);
 
+    // Form tối giản: chỉ còn tên bàn, số ghế và mật khẩu (tùy chọn).
+    // Mức cược (SB/BB) và buy-in dùng mặc định cố định phía server: SB 10 / BB 20,
+    // buy-in 1.000 – 4.000 chip (server vẫn chấp nhận giá trị tùy chỉnh qua API).
     const overlay = UI.openModal(`
       <div class="modal-head">
         <div class="modal-icon">${icon('plus', 22)}</div>
         <h3>Tạo bàn chơi mới</h3>
-        <p>Thiết lập blind, số ghế và mức buy-in. Đặt mật khẩu riêng nếu bạn chỉ muốn mời bạn bè.</p>
+        <p>Chỉ cần đặt tên bàn và số ghế. Mật khẩu riêng là tùy chọn nếu bạn chỉ muốn mời bạn bè.</p>
       </div>
       <form class="modal-form" id="create-room-form" novalidate>
         <label class="field">
           <span>Tên bàn</span>
           <input id="cr-name" type="text" maxlength="40" value="${esc(defaultName)}" placeholder="VD: Bàn tối thứ Sáu" data-autofocus>
         </label>
-        <div class="field">
-          <span>Mức blind nhanh</span>
-          <div class="preset-row" id="cr-presets">
-            ${presets
-              .map(
-                (p, i) => `<button type="button" class="preset-chip ${p.sb === 10 ? 'active' : ''}" data-sb="${p.sb}" data-bb="${p.bb}">${p.sb}/${p.bb}</button>`
-              )
-              .join('')}
-          </div>
-        </div>
-        <div class="field-row">
-          <label class="field"><span>Small Blind</span><input id="cr-sb" type="number" inputmode="numeric" min="1" step="1" value="10"></label>
-          <label class="field"><span>Big Blind (= 2 × SB)</span><input id="cr-bb" type="number" value="20" readonly></label>
-        </div>
         <div class="field-row">
           <label class="field">
             <span>Số ghế (2–9)</span>
@@ -1342,11 +1340,13 @@
               ${[2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<option value="${n}" ${n === 6 ? 'selected' : ''}>${n} ghế</option>`).join('')}
             </select>
           </label>
-          <label class="field"><span>Buy-in tối thiểu</span><input id="cr-min" type="number" inputmode="numeric" min="1" step="1" value="1000"></label>
+          <label class="field">
+            <span>Mật khẩu phòng (tùy chọn)</span>
+            <input id="cr-password" type="text" maxlength="32" autocomplete="off" placeholder="4–32 ký tự">
+          </label>
         </div>
-        <div class="field-row">
-          <label class="field"><span>Buy-in tối đa</span><input id="cr-max" type="number" inputmode="numeric" min="1" step="1" value="4000"></label>
-          <label class="field"><span>Mật khẩu phòng (tùy chọn)</span><input id="cr-password" type="text" maxlength="32" autocomplete="off" placeholder="4–32 ký tự"></label>
+        <div class="room-defaults-note">
+          <span>${icon('chip', 14)} Mức cược mặc định: SB ${fmt(10)} / BB ${fmt(20)} · Buy-in ${fmt(1000)} – ${fmt(4000)} chip</span>
         </div>
         <div class="form-error hidden" id="cr-error" role="alert"></div>
         <div class="modal-actions">
@@ -1356,56 +1356,16 @@
       </form>
     `);
 
-    const sbInput = overlay.querySelector('#cr-sb');
-    const bbInput = overlay.querySelector('#cr-bb');
-    const minInput = overlay.querySelector('#cr-min');
-    const maxInput = overlay.querySelector('#cr-max');
-    const presetWrap = overlay.querySelector('#cr-presets');
-
-    const setPresetActive = (sb) => {
-      presetWrap.querySelectorAll('.preset-chip').forEach((b) => {
-        b.classList.toggle('active', Number(b.dataset.sb) === sb);
-      });
-    };
-    const syncFromSb = () => {
-      const sb = parseInt(sbInput.value, 10);
-      if (Number.isFinite(sb) && sb > 0) bbInput.value = String(sb * 2);
-      else bbInput.value = '';
-      setPresetActive(sb);
-    };
-
-    sbInput.addEventListener('input', syncFromSb);
-    presetWrap.addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-sb]');
-      if (!btn) return;
-      const sb = Number(btn.dataset.sb);
-      const bb = Number(btn.dataset.bb);
-      sbInput.value = String(sb);
-      bbInput.value = String(bb);
-      minInput.value = String(bb * 50);
-      maxInput.value = String(bb * 200);
-      setPresetActive(sb);
-      hideFormError('cr-error');
-    });
-
     overlay.querySelector('#create-room-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       hideFormError('cr-error');
       const name = overlay.querySelector('#cr-name').value.trim();
-      const sb = parseInt(sbInput.value, 10);
       const maxSeats = parseInt(overlay.querySelector('#cr-seats').value, 10);
-      const minBuyIn = parseInt(minInput.value, 10);
-      const maxBuyIn = parseInt(maxInput.value, 10);
       const password = overlay.querySelector('#cr-password').value.trim();
 
       let error = '';
       if (name.length < 2) error = 'Tên bàn phải có ít nhất 2 ký tự.';
-      else if (!Number.isInteger(sb) || sb < 1) error = 'Small Blind phải là số nguyên dương.';
-      else if (sb * 2 > 200000) error = 'Mức blind quá lớn (Big Blind tối đa 200.000).';
       else if (!Number.isInteger(maxSeats) || maxSeats < 2 || maxSeats > 9) error = 'Số ghế phải từ 2 đến 9.';
-      else if (!Number.isInteger(minBuyIn) || minBuyIn < sb * 2) error = 'Buy-in tối thiểu phải ≥ Big Blind.';
-      else if (!Number.isInteger(maxBuyIn) || maxBuyIn < minBuyIn) error = 'Buy-in tối đa phải ≥ buy-in tối thiểu.';
-      else if (maxBuyIn > 1_000_000_000) error = 'Buy-in tối đa quá lớn.';
       else if (password && (password.length < 4 || password.length > 32)) error = 'Mật khẩu phòng phải từ 4 đến 32 ký tự (hoặc để trống).';
 
       if (error) {
@@ -1416,19 +1376,16 @@
       const btn = overlay.querySelector('#cr-submit');
       UI.setButtonLoading(btn, true, 'Đang tạo bàn...');
       try {
+        // Không gửi smallBlind/bigBlind/minBuyIn/maxBuyIn → server dùng mặc định cố định
         const payload = {
           name,
-          smallBlind: sb,
-          bigBlind: sb * 2,
           maxSeats,
-          minBuyIn,
-          maxBuyIn,
           password: password || undefined,
         };
         const data = await API.post('/api/rooms', payload);
         track('create_room', {
           max_seats: maxSeats,
-          big_blind: sb * 2,
+          big_blind: data.room.bigBlind,
           is_private: Boolean(password),
         });
         UI.closeModal();
@@ -1461,7 +1418,7 @@
           <span class="avatar avatar-lg" id="profile-avatar-preview">${esc(selectedAvatar)}</span>
           <div>
             <h3>${esc(u.displayName)}</h3>
-            <p>@${esc(u.username)} · ${esc(u.email)}</p>
+            <p>@${esc(u.username)} · ${u.role === 'admin' ? 'Quản trị viên' : 'Người chơi'}</p>
           </div>
         </div>
         <div class="field">
@@ -1691,6 +1648,19 @@
     window.addEventListener('api:unauthorized', () => {
       forceLogout('Phiên đăng nhập đã hết hạn hoặc không còn hiệu lực. Vui lòng đăng nhập lại.');
     });
+
+    // Đóng tab / rời trang: cố gắng rời phòng ngay để không để lại ghost player.
+    // (Nếu sự kiện không kịp gửi, máy chủ vẫn tự ép úp + thu hồi ghế sau ~12 giây mất kết nối.)
+    const leaveOnUnload = () => {
+      if (state.view !== 'table' || !state.currentRoom || !state.socket || !state.socket.connected) return;
+      try {
+        state.socket.emit('room:leave', { roomId: state.currentRoom.id });
+      } catch (_) {
+        // bỏ qua
+      }
+    };
+    window.addEventListener('pagehide', leaveOnUnload);
+    window.addEventListener('beforeunload', leaveOnUnload);
 
     // Khi tab quay lại foreground: đồng bộ lại trạng thái phòng
     document.addEventListener('visibilitychange', () => {

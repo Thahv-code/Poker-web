@@ -211,6 +211,45 @@ test('đăng ký, đăng nhập bằng username/email và nhận chip khởi t�
   assert.equal(me.data.user.username, 'player_one');
 });
 
+test('đăng ký chỉ cần username + mật khẩu, trùng username không phân biệt hoa/thường', async () => {
+  // Không gửi email → vẫn đăng ký thành công (email nội bộ được sinh tự động)
+  const r = await api('POST', '/api/auth/register', {
+    username: 'no_mail_player',
+    password: 'NoMail#123',
+    displayName: 'Không Email',
+  });
+  assert.equal(r.status, 201);
+  assert.equal(r.data.user.username, 'no_mail_player');
+  assert.equal(r.data.user.balance, 10000);
+  // Email nội bộ sinh tự động (không bắt người dùng nhập)
+  assert.match(r.data.user.email, /@poker\.local$/);
+
+  // Trùng username khác hoa/thường → 409 với thông báo tiếng Việt rõ ràng
+  const dup = await api('POST', '/api/auth/register', { username: 'No_Mail_Player', password: 'Other#123' });
+  assert.equal(dup.status, 409);
+  assert.equal(dup.data.code, 'USERNAME_TAKEN');
+  assert.match(dup.data.error, /Tên đăng nhập đã được sử dụng/i);
+
+  // Sai mật khẩu → thông báo tiếng Việt
+  const wrong = await api('POST', '/api/auth/login', { identifier: 'no_mail_player', password: 'sai-mat-khau' });
+  assert.equal(wrong.status, 401);
+  assert.match(wrong.data.error, /Tên đăng nhập hoặc mật khẩu không đúng/i);
+
+  // Đăng nhập bằng username không phân biệt hoa/thường
+  const login = await api('POST', '/api/auth/login', { identifier: 'NO_MAIL_PLAYER', password: 'NoMail#123' });
+  assert.equal(login.status, 200);
+  assert.equal(login.data.user.username, 'no_mail_player');
+
+  // Email nếu có nhập vẫn phải hợp lệ
+  const badEmail = await api('POST', '/api/auth/register', {
+    username: 'bad_mail_user',
+    email: 'khong-phai-email',
+    password: 'BadMail#123',
+  });
+  assert.equal(badEmail.status, 400);
+  assert.equal(badEmail.data.code, 'INVALID_EMAIL');
+});
+
 test('phân quyền RBAC: người chơi thường bị chặn khỏi API admin', async () => {
   assert.equal((await api('GET', '/api/admin/users')).status, 401);
   const forbidden = await api('GET', '/api/admin/users', undefined, p1.token);
@@ -575,6 +614,127 @@ test('hết giờ tự động Check/Fold và ngắt kết nối tự động Fo
   }
 });
 
+test('phòng rỗng tự xóa khi mọi người rời đi / mất kết nối quá thời gian giữ ghế', async () => {
+  // Tạo phòng với form tối giản (chỉ tên + số ghế) → blind/buy-in mặc định cố định
+  const created = await api('POST', '/api/rooms', { name: 'Bàn Tối Giản', maxSeats: 4 }, p1.token);
+  assert.equal(created.status, 201);
+  const r = created.data.room;
+  assert.equal(r.smallBlind, 10);
+  assert.equal(r.bigBlind, 20);
+  assert.equal(r.minBuyIn, 1000);
+  assert.equal(r.maxBuyIn, 4000);
+  assert.equal(r.maxSeats, 4);
+  assert.equal(r.isPrivate, false);
+
+  // Giá trị gửi tường minh nhưng không hợp lệ vẫn bị từ chối
+  const badBlind = await api('POST', '/api/rooms', { name: 'Bàn Lỗi Blind', smallBlind: 10, bigBlind: 25 }, p1.token);
+  assert.equal(badBlind.status, 400);
+  assert.equal(badBlind.data.code, 'INVALID_BLINDS');
+
+  // Vào xem rồi rời phòng (không ngồi ghế) → phòng không còn ai → tự xóa khỏi DB/lobby
+  assert.equal((await emitAck(sock1, 'room:subscribe', { roomId: r.id })).ok, true);
+  const leave = await emitAck(sock1, 'room:leave', { roomId: r.id });
+  assert.equal(leave.ok, true);
+  await waitFor(() => !roomManager.rooms.has(r.id), 3000, 'empty room removed from manager');
+  const dbRow = db.prepare('SELECT id FROM rooms WHERE id = ?').get(r.id);
+  assert.equal(dbRow, undefined);
+  const listAfter = await api('GET', '/api/rooms', undefined, p1.token);
+  assert.ok(!listAfter.data.rooms.some((x) => x.id === r.id));
+
+  // Ngồi vào ghế rồi ngắt kết nối → sau DISCONNECT_GRACE_MS ghế bị thu hồi, hoàn chip, phòng tự xóa
+  const created2 = await api('POST', '/api/rooms', { name: 'Bàn Ngắt Kết Nối' }, p1.token);
+  assert.equal(created2.status, 201);
+  const r2 = created2.data.room;
+  const meBefore = await api('GET', '/api/auth/me', undefined, p1.token);
+  const before2 = meBefore.data.user.balance;
+
+  const temp = await connectSocket(p1.token);
+  assert.equal((await emitAck(temp, 'room:subscribe', { roomId: r2.id })).ok, true);
+  assert.equal((await emitAck(temp, 'room:sit', { roomId: r2.id, buyIn: 1000 })).ok, true);
+  temp.disconnect();
+
+  await waitFor(() => !roomManager.rooms.has(r2.id), 4000, 'disconnected room removed');
+  const meAfter = await api('GET', '/api/auth/me', undefined, p1.token);
+  assert.equal(meAfter.data.user.balance, before2, 'chip buy-in được hoàn lại khi ghế bị thu hồi');
+  const dbRow2 = db.prepare('SELECT id FROM rooms WHERE id = ?').get(r2.id);
+  assert.equal(dbRow2, undefined);
+});
+
+test('AFK hết giờ liên tiếp: tự Check/Fold, gắn nhãn AFK và tự rời ghế sau 2 ván', async () => {
+  assert.ok(config.AFK_LEAVE_AFTER >= 2);
+  const oldTurnTime = config.TURN_TIME_MS;
+  config.TURN_TIME_MS = 300;
+
+  try {
+    const created = await api('POST', '/api/rooms', { name: 'Bàn AFK', maxSeats: 2 }, p1.token);
+    assert.equal(created.status, 201);
+    const afkRoom = created.data.room;
+    assert.equal((await emitAck(sock1, 'room:subscribe', { roomId: afkRoom.id })).ok, true);
+    assert.equal((await emitAck(sock2, 'room:subscribe', { roomId: afkRoom.id })).ok, true);
+
+    const me0 = await api('GET', '/api/auth/me', undefined, p1.token);
+    const p1Before = me0.data.user.balance;
+    assert.equal((await emitAck(sock1, 'room:sit', { roomId: afkRoom.id, buyIn: 1000, seatIndex: 0 })).ok, true);
+    assert.equal((await emitAck(sock2, 'room:sit', { roomId: afkRoom.id, buyIn: 1000, seatIndex: 1 })).ok, true);
+
+    // Ván 1: p1 (SB) không phản hồi → tự fold; cuối ván p1 bị gắn nhãn AFK + 1 strike
+    const ended1 = await waitForState(
+      sock2,
+      (s) => s.lastResult && s.lastResult.handNumber === 1 && !s.hand,
+      4000,
+      'hand 1 timeout end'
+    );
+    assert.equal(ended1.lastResult.winners[0].userId, p2.user.id);
+    assert.equal(ended1.seats[0].afk, true);
+    assert.equal(ended1.seats[0].afkStrikes, 1);
+
+    // Ván 2: p2 (SB) chủ động call/check; p1 tiếp tục hết giờ (auto Check khi không phải theo cược)
+    // → cuối ván p1 đủ 2 strike → tự động rời ghế và được hoàn chip còn lại
+    const acted = new Set();
+    let finished = false;
+    const deadline = Date.now() + 9000;
+    while (Date.now() < deadline) {
+      const st = latest(sock2);
+      if (st && st.lastResult && st.lastResult.handNumber === 2 && !st.hand) {
+        finished = true;
+        break;
+      }
+      if (st && st.hand && st.hand.handNumber === 2 && st.hand.currentTurnSeat === 1 && st.me && st.me.legalActions) {
+        const key = `${st.hand.street}:${st.hand.board.length}:${st.hand.currentBet}:${st.hand.turnDeadline}`;
+        if (!acted.has(key)) {
+          acted.add(key);
+          const legal = st.me.legalActions;
+          await emitAck(sock2, 'game:action', { roomId: afkRoom.id, action: legal.canCheck ? 'check' : 'call' });
+        }
+      }
+      await new Promise((res) => setTimeout(res, 12));
+    }
+    assert.equal(finished, true, 'ván 2 phải kết thúc');
+    const after2 = await waitForState(
+      sock2,
+      (s) => !s.hand && s.lastResult && s.lastResult.handNumber === 2 && s.seats[0] === null,
+      3000,
+      'AFK player auto removed'
+    );
+    assert.ok(after2.seats[1], 'p2 vẫn ngồi ghế');
+    assert.equal(after2.seats[0], null, 'p1 bị gỡ khỏi ghế sau 2 ván AFK liên tiếp');
+
+    // Chip còn lại của p1 được hoàn về số dư: balance = trước + net ván 1 + net ván 2
+    const p1H1 = ended1.lastResult.players.find((x) => x.userId === p1.user.id);
+    const p1H2 = after2.lastResult.players.find((x) => x.userId === p1.user.id);
+    assert.equal(p1H1.net, -10, 'ván 1: p1 mất SB 10');
+    const meEnd = await api('GET', '/api/auth/me', undefined, p1.token);
+    assert.equal(meEnd.data.user.balance, p1Before + p1H1.net + p1H2.net);
+
+    // Dọn dẹp: p2 rời phòng
+    await emitAck(sock2, 'room:leave', { roomId: afkRoom.id });
+    await emitAck(sock1, 'room:leave', { roomId: afkRoom.id });
+    await waitFor(() => !roomManager.rooms.has(afkRoom.id), 3000, 'afk room removed after all left');
+  } finally {
+    config.TURN_TIME_MS = oldTurnTime;
+  }
+});
+
 test('admin khóa / mở khóa, reset mật khẩu và vô hiệu hóa phiên cũ', async () => {
   // Khóa p2
   const lock = await api('PATCH', `/api/admin/users/${p2.user.id}/lock`, { locked: true }, adminToken);
@@ -618,6 +778,19 @@ test('admin khóa / mở khóa, reset mật khẩu và vô hiệu hóa phiên c�
   assert.equal(selfLock.data.code, 'SELF_LOCK');
 
   // Thống kê & phòng đang hoạt động
+  // (Phòng rỗng không còn người thực tế sẽ tự bị xóa → tạo mới 2 phòng để kiểm tra danh sách admin.)
+  // Form tối giản: chỉ gửi tên phòng → blind/buy-in/số ghế lấy mặc định cố định.
+  const minA = await api('POST', '/api/rooms', { name: 'Phòng Quản Trị A' }, adminToken);
+  assert.equal(minA.status, 201);
+  assert.equal(minA.data.room.smallBlind, config.ROOM_DEFAULTS.smallBlind);
+  assert.equal(minA.data.room.bigBlind, config.ROOM_DEFAULTS.bigBlind);
+  assert.equal(minA.data.room.minBuyIn, config.ROOM_DEFAULTS.minBuyIn);
+  assert.equal(minA.data.room.maxBuyIn, config.ROOM_DEFAULTS.maxBuyIn);
+  assert.equal(minA.data.room.maxSeats, 6);
+  const minB = await api('POST', '/api/rooms', { name: 'Phòng Quản Trị B', maxSeats: 4 }, adminToken);
+  assert.equal(minB.status, 201);
+  assert.equal(minB.data.room.maxSeats, 4);
+
   const stats = await api('GET', '/api/admin/stats', undefined, adminToken);
   assert.equal(stats.status, 200);
   assert.ok(stats.data.totalPlayers >= 2);

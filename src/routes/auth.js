@@ -43,10 +43,11 @@ function publicUserWithToken(user) {
 }
 
 // POST /api/auth/register — đăng ký tài khoản người chơi mới
+// Chỉ bắt buộc username + password (email là tùy chọn, chỉ giữ để tương thích ngược).
 router.post('/register', authLimiter, async (req, res, next) => {
   try {
     const username = String(req.body?.username || '').trim();
-    const email = String(req.body?.email || '').trim().toLowerCase();
+    let email = String(req.body?.email || '').trim().toLowerCase();
     const password = req.body?.password;
     const displayName = cleanText(req.body?.displayName || username, 24) || username;
     const avatar = AVATARS.includes(req.body?.avatar) ? req.body.avatar : '♠';
@@ -54,19 +55,30 @@ router.post('/register', authLimiter, async (req, res, next) => {
     if (!USERNAME_RE.test(username)) {
       throw new AppError('Tên đăng nhập gồm 3–20 ký tự chữ, số hoặc dấu gạch dưới.', 400, 'INVALID_USERNAME');
     }
-    if (!EMAIL_RE.test(email) || email.length > 120) {
-      throw new AppError('Email không hợp lệ.', 400, 'INVALID_EMAIL');
-    }
     if (displayName.length < 2) {
       throw new AppError('Tên hiển thị phải có ít nhất 2 ký tự.', 400, 'INVALID_DISPLAY_NAME');
     }
     validatePassword(password);
 
-    if (stmts.userByUsername.get(username)) {
+    // Kiểm tra trùng username KHÔNG phân biệt hoa/thường (cột username COLLATE NOCASE)
+    const existingUsername = stmts.userByUsername.get(username);
+    if (existingUsername) {
       throw new AppError('Tên đăng nhập đã được sử dụng.', 409, 'USERNAME_TAKEN');
     }
-    if (stmts.userByEmail.get(email)) {
-      throw new AppError('Email đã được sử dụng.', 409, 'EMAIL_TAKEN');
+
+    if (email) {
+      if (!EMAIL_RE.test(email) || email.length > 120) {
+        throw new AppError('Email không hợp lệ.', 400, 'INVALID_EMAIL');
+      }
+      if (stmts.userByEmail.get(email)) {
+        throw new AppError('Email đã được sử dụng.', 409, 'EMAIL_TAKEN');
+      }
+    } else {
+      // Không bắt buộc email: sinh email nội bộ từ username (duy nhất nhờ username đã unique NOCASE)
+      email = `${username.toLowerCase()}@poker.local`;
+      if (stmts.userByEmail.get(email)) {
+        email = `${username.toLowerCase()}+${Date.now().toString(36)}@poker.local`;
+      }
     }
 
     const passwordHash = await hashPassword(password);
@@ -89,24 +101,24 @@ router.post('/register', authLimiter, async (req, res, next) => {
   }
 });
 
-// POST /api/auth/login — đăng nhập bằng username hoặc email
+// POST /api/auth/login — đăng nhập bằng tên đăng nhập (vẫn chấp nhận email cũ nếu có)
 router.post('/login', authLimiter, async (req, res, next) => {
   try {
     const identifier = String(req.body?.identifier || '').trim();
     const password = String(req.body?.password || '');
     if (!identifier || !password) {
-      throw new AppError('Vui lòng nhập đầy đủ tên đăng nhập/email và mật khẩu.', 400, 'MISSING_CREDENTIALS');
+      throw new AppError('Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.', 400, 'MISSING_CREDENTIALS');
     }
 
     const user = stmts.userByLogin.get(identifier, identifier);
     if (!user) {
       // So sánh với hash giả để giảm chênh lệch thời gian phản hồi
       await verifyPassword(password, DUMMY_HASH);
-      throw new AppError('Tên đăng nhập/email hoặc mật khẩu không đúng.', 401, 'INVALID_CREDENTIALS');
+      throw new AppError('Tên đăng nhập hoặc mật khẩu không đúng.', 401, 'INVALID_CREDENTIALS');
     }
 
     const ok = await verifyPassword(password, user.password_hash);
-    if (!ok) throw new AppError('Tên đăng nhập/email hoặc mật khẩu không đúng.', 401, 'INVALID_CREDENTIALS');
+    if (!ok) throw new AppError('Tên đăng nhập hoặc mật khẩu không đúng.', 401, 'INVALID_CREDENTIALS');
     if (user.is_locked) throw new AppError('Tài khoản của bạn đã bị tạm khóa. Vui lòng liên hệ quản trị viên.', 403, 'LOCKED');
 
     stmts.touchUser.run(nowIso(), user.id);

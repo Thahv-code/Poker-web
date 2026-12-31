@@ -23,12 +23,24 @@ function roomChannel(roomId) {
   return `room:${roomId}`;
 }
 
+/** Trả về giá trị số nguyên dương từ input, hoặc `fallback` khi client không gửi (undefined/null/''). */
+function optionalInt(value, fallback) {
+  if (value === undefined || value === null || value === '') return fallback;
+  return parseInteger(value);
+}
+
+/**
+ * Chuẩn hoá & kiểm tra dữ liệu tạo phòng.
+ * Form tạo phòng chỉ còn tên / số ghế / mật khẩu → khi thiếu blind hoặc buy-in,
+ * server tự áp dụng mức mặc định cố định trong `config.ROOM_DEFAULTS`.
+ */
 function validateRoomInput(data = {}) {
   const name = cleanText(data.name, 40);
   if (name.length < 2) throw new AppError('Tên phòng phải có ít nhất 2 ký tự.', 400, 'INVALID_NAME');
 
-  const smallBlind = parseInteger(data.smallBlind);
-  const bigBlind = parseInteger(data.bigBlind);
+  const defaults = config.ROOM_DEFAULTS;
+  const smallBlind = optionalInt(data.smallBlind, defaults.smallBlind);
+  const bigBlind = optionalInt(data.bigBlind, smallBlind === defaults.smallBlind ? defaults.bigBlind : smallBlind * 2);
   if (!smallBlind || !bigBlind || smallBlind < 1 || bigBlind < 2) {
     throw new AppError('Mức blind không hợp lệ.', 400, 'INVALID_BLINDS');
   }
@@ -37,13 +49,15 @@ function validateRoomInput(data = {}) {
   }
   if (bigBlind > 200000) throw new AppError('Mức blind quá lớn.', 400, 'INVALID_BLINDS');
 
-  const maxSeats = parseInteger(data.maxSeats);
+  const maxSeats = optionalInt(data.maxSeats, 6);
   if (!maxSeats || maxSeats < 2 || maxSeats > 9) {
     throw new AppError('Số ghế phải từ 2 đến 9.', 400, 'INVALID_SEATS');
   }
 
-  const minBuyIn = parseInteger(data.minBuyIn);
-  const maxBuyIn = parseInteger(data.maxBuyIn);
+  const defaultMinBuyIn = Math.max(defaults.minBuyIn, bigBlind * 50);
+  const defaultMaxBuyIn = Math.max(defaults.maxBuyIn, bigBlind * 200);
+  const minBuyIn = optionalInt(data.minBuyIn, defaultMinBuyIn);
+  const maxBuyIn = optionalInt(data.maxBuyIn, Math.max(defaultMaxBuyIn, minBuyIn || 0));
   if (!minBuyIn || !maxBuyIn || minBuyIn < bigBlind || maxBuyIn < minBuyIn) {
     throw new AppError('Mức buy-in không hợp lệ (tối thiểu phải ≥ Big Blind).', 400, 'INVALID_BUYIN');
   }
@@ -88,6 +102,8 @@ class Room {
     this.chatSeq = 0;
     this.turnTimer = null;
     this.nextHandTimer = null;
+    /** Đánh dấu phòng đã bị xóa khỏi RoomManager (tránh timer cũ ghi đè trạng thái). */
+    this.deleted = false;
     /** @type {Map<number, NodeJS.Timeout>} userId → timer thu hồi ghế */
     this.graceTimers = new Map();
   }
@@ -189,6 +205,8 @@ class Room {
         allIn: p.allIn,
         sittingOut: p.sittingOut,
         disconnected: p.disconnected,
+        afk: Boolean(p.afk),
+        afkStrikes: Number(p.afkStrikes) || 0,
         leaveAfterHand: p.leaveAfterHand,
         lastAction: p.lastAction,
         revealed: Boolean(p.revealed),
@@ -247,6 +265,7 @@ class Room {
   }
 
   broadcastState() {
+    if (this.deleted) return;
     for (const [socketId, userId] of this.subscribers) {
       const socket = this.manager.io.sockets.sockets.get(socketId);
       if (socket && socket.connected) {
@@ -297,6 +316,7 @@ class Room {
 
   _scheduleTurnTimer() {
     this._clearTurnTimer();
+    if (this.deleted) return;
     const hand = this.engine.hand;
     if (!hand || hand.currentTurnSeat === null || !hand.turnDeadline) return;
 
@@ -306,6 +326,7 @@ class Room {
 
     this.turnTimer = setTimeout(() => {
       this.turnTimer = null;
+      if (this.deleted) return;
       const currentHand = this.engine.hand;
       if (!currentHand || currentHand.number !== handNumber || currentHand.currentTurnSeat !== seatIndex) return;
 
@@ -315,11 +336,14 @@ class Room {
       try {
         let res;
         if (p.leaveAfterHand || p.disconnected) {
-          // Người chơi đã rời bàn / mất kết nối: tự động úp bài
+          // Người chơi đã yêu cầu rời bàn / mất kết nối: tự động úp bài
           res = this.engine.act(seatIndex, 'fold');
         } else {
-          // Hết giờ: Check nếu được phép, ngược lại Fold
+          // Hết giờ (AFK): tự động Check nếu không phải theo cược, ngược lại Fold dứt khoát
           res = this.engine.autoAct(seatIndex);
+          // Gắn nhãn AFK ngay khi hết giờ; số ván liên tiếp được chốt ở cuối ván
+          p.timedOutThisHand = true;
+          p.afk = true;
         }
 
         if (res.handEnded) {
@@ -339,13 +363,14 @@ class Room {
    * Trả về true nếu ván đã kết thúc (và đã được xử lý + broadcast bên trong).
    */
   processAutoActions() {
+    if (this.deleted) return true;
     let guard = 0;
     while (this.engine.hand && guard < 60) {
       guard += 1;
       const hand = this.engine.hand;
       const seatIndex = hand.currentTurnSeat;
       const p = seatIndex !== null ? this.engine.seats[seatIndex] : null;
-      if (!p) break;
+      if (!p || !p.inHand || p.folded || p.allIn) break;
       if (!(p.leaveAfterHand || p.disconnected)) break;
 
       let res;
@@ -376,12 +401,12 @@ class Room {
   }
 
   _scheduleNextHand(delay) {
-    if (this.nextHandTimer) return;
+    if (this.nextHandTimer || this.deleted) return;
     if (!this.engine.canStartHand()) return;
 
     this.nextHandTimer = setTimeout(() => {
       this.nextHandTimer = null;
-      if (!this.engine.canStartHand()) return;
+      if (this.deleted || !this.engine.canStartHand()) return;
 
       let res;
       try {
@@ -430,19 +455,37 @@ class Room {
       console.error('[room] Lỗi lưu lịch sử ván:', err.message);
     }
 
-    // Dọn những người hết chip hoặc đã yêu cầu rời bàn
+    // Dọn những người hết chip / đã yêu cầu rời bàn / AFK quá số ván cho phép
     const leaveMessages = [];
     for (let i = 0; i < this.maxSeats; i += 1) {
       const p = this.engine.seats[i];
       if (!p) continue;
+
+      // Cập nhật bộ đếm AFK: hết giờ trong ván này → tăng chuỗi; có phản hồi → reset
+      if (p.timedOutThisHand) {
+        p.afkStrikes = (Number(p.afkStrikes) || 0) + 1;
+        p.afk = true;
+      } else {
+        p.afkStrikes = 0;
+        p.afk = false;
+      }
+      const afkLeave = p.afkStrikes >= config.AFK_LEAVE_AFTER;
+
       if (p.stack <= 0) {
         this.engine.removePlayer(i);
         if (!p.isBot) leaveMessages.push(`${p.displayName} đã hết chip và rời bàn.`);
       } else if (p.leaveAfterHand) {
         this._cashoutSeat(i);
         if (!p.isBot) leaveMessages.push(`${p.displayName} đã rời bàn.`);
+      } else if (afkLeave) {
+        // AFK liên tiếp 2–3 ván không phản hồi → tự động đứng dậy, hoàn chip về số dư
+        this._cashoutSeat(i);
+        if (!p.isBot) leaveMessages.push(`${p.displayName} đã tự động rời bàn do AFK quá lâu.`);
       }
     }
+
+    // Phòng không còn người chơi thực tế nào đang kết nối → xóa phòng khỏi DB & sảnh
+    if (this._maybeCleanupEmpty()) return;
 
     // Thông báo kết quả vào chat hệ thống
     const winnerText = result.winners
@@ -474,10 +517,35 @@ class Room {
   // Ghế chơi: ngồi / đứng dậy / thu hồi khi mất kết nối
   // ---------------------------------------------------------------------------
 
+  /** Số người chơi thực (không tính bot) đang ngồi trên bàn. */
+  _realSeatedCount() {
+    return this.engine.seats.filter((p) => p && !p.isBot).length;
+  }
+
+  /**
+   * Tự xóa phòng khi không còn người thực tế nào trong phòng:
+   *   - Không còn người chơi thực nào ngồi trên ghế, VÀ
+   *   - Không còn socket nào đang theo dõi (xem) phòng.
+   * Khi đó gỡ khỏi RoomManager, xóa khỏi DB, xóa bản sao RTDB và cập nhật sảnh ngay.
+   * @returns {boolean} true nếu phòng vừa bị xóa
+   */
+  _maybeCleanupEmpty() {
+    if (this.deleted) return true;
+    if (this._realSeatedCount() > 0) return false;
+    if (this.subscribers.size > 0) return false;
+    this.manager.deleteRoom(this.id);
+    return true;
+  }
+
   /** Hoàn trả chip còn lại trên ghế về số dư tài khoản và gỡ ghế. */
   _cashoutSeat(seatIndex) {
     const p = this.engine.seats[seatIndex];
     if (!p) return null;
+    // Nếu ghế đang trong ván, phải chờ ván kết thúc (engine không cho gỡ khi còn inHand)
+    if (this.engine.hand && p.inHand) {
+      p.leaveAfterHand = true;
+      return p;
+    }
     if (!p.isBot && p.stack > 0) {
       transaction(() => {
         const user = stmts.userById.get(p.userId);
@@ -558,18 +626,26 @@ class Room {
   }
 
   stand(userId) {
+    if (this.deleted) return { pending: false, notSeated: true };
     const idx = this.engine.findSeatOfUser(userId);
-    if (idx === -1) return { pending: false, notSeated: true };
+    if (idx === -1) {
+      this._maybeCleanupEmpty();
+      return { pending: false, notSeated: true };
+    }
     const p = this.engine.seats[idx];
 
     if (this.engine.hand && p.inHand) {
-      // Đang trong ván: đánh dấu rời sau ván, tự động úp bài khi đến lượt
+      // Đang trong ván: đánh dấu rời sau ván + ÉP ÚP BÀI NGAY (kể cả khi chưa đến lượt)
+      // để không biến thành ghost player; ghế được gỡ & hoàn chip khi ván kết thúc.
       p.leaveAfterHand = true;
       this.pushChat({ type: 'system', text: `${p.displayName} sẽ rời bàn sau ván này.` });
-      let ended = false;
-      if (this.engine.hand.currentTurnSeat === idx) {
-        ended = this.processAutoActions();
+      const res = this.engine.forceFoldSeat(idx);
+      if (res.handEnded) {
+        this._handleHandEnded(res.result);
+        this.manager.broadcastLobby();
+        return { pending: true, seatIndex: idx };
       }
+      const ended = this.processAutoActions();
       if (!ended) this.broadcastState();
       this.manager.broadcastLobby();
       return { pending: true, seatIndex: idx };
@@ -585,6 +661,7 @@ class Room {
       this._scheduleNextHand(config.START_DELAY_MS);
     }
 
+    if (this._maybeCleanupEmpty()) return { pending: false, seatIndex: idx };
     this.broadcastState();
     this.manager.broadcastLobby();
     return { pending: false, seatIndex: idx };
@@ -592,25 +669,45 @@ class Room {
 
   /** Người xem cuối cùng của tài khoản rời phòng / mất kết nối. */
   onViewerLeft(userId) {
+    if (this.deleted) return;
     const stillViewing = Array.from(this.subscribers.values()).some((id) => String(id) === String(userId));
     if (stillViewing) return;
 
     const idx = this.engine.findSeatOfUser(userId);
-    if (idx === -1) return;
+    if (idx === -1) {
+      // Không ngồi ghế nào (chỉ xem) → nếu phòng không còn ai thì xóa
+      this._maybeCleanupEmpty();
+      return;
+    }
     const p = this.engine.seats[idx];
     if (!p || p.isBot || p.leaveAfterHand) return;
     if (p.disconnected) return;
 
-    // Giữ ghế tạm thời; tự động fold nếu đang đến lượt
+    // Đánh dấu mất kết nối và hẹn thu hồi ghế sau DISCONNECT_GRACE_MS (~12 giây)
     p.disconnected = true;
     p.sittingOut = true;
     p.disconnectedAt = Date.now();
+    p.afk = false;
 
     const existing = this.graceTimers.get(Number(userId));
     if (existing) clearTimeout(existing);
     const timer = setTimeout(() => this._onGraceExpired(Number(userId)), config.DISCONNECT_GRACE_MS);
     if (typeof timer.unref === 'function') timer.unref();
     this.graceTimers.set(Number(userId), timer);
+
+    // Ghost player: đang trong ván thì ÉP ÚP BÀI NGAY, chuyển lượt / kết thúc ván nếu còn 1 người
+    if (this.engine.hand && p.inHand && !p.folded) {
+      try {
+        const res = this.engine.forceFoldSeat(idx);
+        if (res.handEnded) {
+          this._handleHandEnded(res.result);
+          this.manager.broadcastLobby();
+          return;
+        }
+      } catch (err) {
+        console.error('[room] Không thể ép úp người mất kết nối:', err.message);
+      }
+    }
 
     const ended = this.processAutoActions();
     if (!ended) this.broadcastState();
@@ -619,24 +716,45 @@ class Room {
 
   _onGraceExpired(userId) {
     this.graceTimers.delete(Number(userId));
+    if (this.deleted) return;
     const idx = this.engine.findSeatOfUser(userId);
-    if (idx === -1) return;
+    if (idx === -1) {
+      this._maybeCleanupEmpty();
+      return;
+    }
     const p = this.engine.seats[idx];
     if (!p || !p.disconnected) return;
 
-    // Hết thời gian giữ ghế: rời bàn (hoàn chip khi ván kết thúc)
+    // Hết thời gian giữ ghế: đánh dấu rời bàn (hoàn chip ngay nếu không trong ván)
     p.leaveAfterHand = true;
     this.pushChat({ type: 'system', text: `${p.displayName} đã mất kết nối quá lâu và rời bàn.` });
 
     if (this.engine.hand && p.inHand) {
+      // Đang trong ván: ép úp nếu chưa úp, ghế sẽ được gỡ ở cuối ván (_handleHandEnded)
+      if (!p.folded) {
+        try {
+          const res = this.engine.forceFoldSeat(idx);
+          if (res.handEnded) {
+            this._handleHandEnded(res.result);
+            this.manager.broadcastLobby();
+            return;
+          }
+        } catch (err) {
+          console.error('[room] Không thể ép úp khi hết hạn giữ ghế:', err.message);
+        }
+      }
       const ended = this.processAutoActions();
       if (!ended) this.broadcastState();
-    } else {
-      this._cashoutSeat(idx);
-      if (this.engine.eligibleSeats().length < 2) this._cancelNextHand();
-      else if (this.engine.canStartHand()) this._scheduleNextHand(config.START_DELAY_MS);
-      this.broadcastState();
+      this.manager.broadcastLobby();
+      return;
     }
+
+    this._cashoutSeat(idx);
+    if (this.engine.eligibleSeats().length < 2) this._cancelNextHand();
+    else if (this.engine.canStartHand()) this._scheduleNextHand(config.START_DELAY_MS);
+
+    if (this._maybeCleanupEmpty()) return;
+    this.broadcastState();
     this.manager.broadcastLobby();
   }
 
@@ -680,6 +798,11 @@ class Room {
       throw err;
     }
 
+    // Người chơi vừa hành động thủ công → có phản hồi, xóa nhãn AFK và reset chuỗi AFK
+    p.afk = false;
+    p.afkStrikes = 0;
+    p.timedOutThisHand = false;
+
     if (res.handEnded) {
       this._handleHandEnded(res.result);
       return { handEnded: true };
@@ -712,8 +835,9 @@ class Room {
     });
   }
 
-  /** Dọn toàn bộ timer khi tắt server. */
+  /** Dọn toàn bộ timer khi tắt server hoặc khi phòng bị xóa. */
   destroy() {
+    this.deleted = true;
     this._clearTurnTimer();
     this._cancelNextHand();
     for (const timer of this.graceTimers.values()) clearTimeout(timer);
@@ -734,15 +858,18 @@ class RoomManager {
   }
 
   _loadRooms() {
+    // Ghế chơi chỉ nằm trong bộ nhớ nên sau khi khởi động lại mọi phòng trong DB đều rỗng.
+    // Tự xóa các phòng rỗng còn sót lại để sảnh không hiển thị phòng "ma".
     const rows = stmts.activeRooms.all();
     for (const row of rows) {
-      const host = stmts.userById.get(row.host_id);
-      const room = new Room(this, row, host ? host.display_name : '');
-      this.rooms.set(room.id, room);
-      // Sau khi khởi động lại, ghế trống nên phòng quay về trạng thái chờ
-      if (row.status !== 'waiting') {
+      try {
+        stmts.deleteRoom.run(row.id);
+      } catch (err) {
+        console.error('[room] Không xóa được phòng rỗng cũ:', err.message);
+      }
+      if (this.realtime) {
         try {
-          stmts.updateRoomStatus.run('waiting', nowIso(), row.id);
+          this.realtime.removeRoom(row.id);
         } catch (_) {
           // bỏ qua
         }
@@ -819,6 +946,32 @@ class RoomManager {
     return room.lobbyInfo();
   }
 
+  /**
+   * Xóa phòng rỗng hoàn toàn: dừng timer, gỡ khỏi bộ nhớ, xóa khỏi DB,
+   * xóa bản sao RTDB (nếu bật) và phát lobby:update ngay cho mọi người.
+   */
+  deleteRoom(roomId) {
+    const id = Number(roomId);
+    const room = this.rooms.get(id);
+    if (!room) return false;
+    room.destroy();
+    this.rooms.delete(id);
+    try {
+      stmts.deleteRoom.run(id);
+    } catch (err) {
+      console.error('[room] Không xóa được phòng rỗng khỏi DB:', err.message);
+    }
+    if (this.realtime) {
+      try {
+        this.realtime.removeRoom(id);
+      } catch (_) {
+        // bỏ qua
+      }
+    }
+    this.broadcastLobby();
+    return true;
+  }
+
   // ----- Vào / rời phòng (socket) -----
 
   async subscribe(socket, payload = {}) {
@@ -864,7 +1017,10 @@ class RoomManager {
       }
       room.subscribers.delete(socket.id);
       socket.leave(room.channel);
-      room.broadcastState();
+      // Sau khi rời ghế + ngừng theo dõi: nếu phòng còn 0 người thực tế → xóa phòng
+      if (!room._maybeCleanupEmpty()) {
+        room.broadcastState();
+      }
     }
 
     socket.data.roomId = null;
@@ -877,7 +1033,8 @@ class RoomManager {
     if (!userId) return;
     this.removePresence(userId);
 
-    for (const room of this.rooms.values()) {
+    // Duyệt bản sao danh sách vì phòng rỗng có thể bị xóa ngay trong onViewerLeft
+    for (const room of Array.from(this.rooms.values())) {
       if (room.subscribers.has(socket.id)) {
         room.subscribers.delete(socket.id);
         room.onViewerLeft(userId);

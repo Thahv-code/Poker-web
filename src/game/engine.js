@@ -87,7 +87,12 @@ class PokerEngine {
       buyIn: stack,
       sittingOut: false,
       disconnected: false,
+      disconnectedAt: null,
       leaveAfterHand: false,
+      // AFK: afk = đang bị gắn nhãn AFK, afkStrikes = số ván liên tiếp hết giờ không phản hồi
+      afk: false,
+      afkStrikes: 0,
+      timedOutThisHand: false,
       // Các trường của ván hiện tại / ván gần nhất
       inHand: false,
       holeCards: [],
@@ -154,6 +159,8 @@ class PokerEngine {
     p.bestCards = [];
     p.won = 0;
     p.net = 0;
+    // Mỗi ván mới bắt đầu lại cờ "hết giờ trong ván này" (afkStrikes vẫn được giữ qua các ván)
+    p.timedOutThisHand = false;
   }
 
   /** Tìm ghế kế tiếp trong danh sách `list` sau `fromSeat` (vòng tròn). */
@@ -490,6 +497,40 @@ class PokerEngine {
     const legal = this.getLegalActions(seatIndex);
     if (!legal) throw new GameError('Chưa đến lượt.', 'NOT_YOUR_TURN');
     return this.act(seatIndex, legal.canCheck ? 'check' : 'fold');
+  }
+
+  /**
+   * Ép một người chơi úp bài ngay lập tức dù có đang đến lượt hay không.
+   * Dùng khi người chơi rời bàn / mất kết nối / AFK (ghost player) — không chờ tới lượt họ.
+   * - Nếu chỉ còn 1 người chưa úp → kết thúc ván và trao toàn bộ pot cho người đó.
+   * - Nếu đúng người đang đến lượt bị ép úp → chuyển lượt / sang vòng kế tiếp như bình thường.
+   */
+  forceFoldSeat(seatIndex) {
+    const hand = this.hand;
+    if (!hand) return { handEnded: false };
+    const p = this.seats[seatIndex];
+    if (!p || !p.inHand || p.folded || p.allIn) return { handEnded: false };
+
+    p.folded = true;
+    p.acted = true;
+    p.lastAction = 'fold';
+
+    const active = this.seats.filter((q) => q && q.inHand && !q.folded);
+    if (active.length <= 1) {
+      return this._finishHand({ showdown: false });
+    }
+
+    // Chỉ cần chuyển lượt nếu người bị ép úp đang là người tới lượt
+    if (hand.currentTurnSeat !== seatIndex) {
+      return { handEnded: false, nextTurnSeat: hand.currentTurnSeat };
+    }
+    const nextSeat = this._findNextToActFrom(seatIndex);
+    if (nextSeat !== null) {
+      hand.currentTurnSeat = nextSeat;
+      hand.turnDeadline = Date.now() + this.turnTimeMs;
+      return { handEnded: false, nextTurnSeat: nextSeat };
+    }
+    return this._advanceStreet();
   }
 
   _afterAction(p, seatIndex) {

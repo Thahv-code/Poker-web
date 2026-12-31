@@ -129,8 +129,13 @@
 }
 
 @media (min-width: 921px) {
+  /* Nút toggle chat luôn hiển thị để ẩn/hiện bảng chat + xem badge chưa đọc */
   .side-toggle {
-    display: none;
+    display: inline-flex;
+  }
+
+  .side-close {
+    display: inline-flex;
   }
 }
 
@@ -993,5 +998,32 @@
 
   .side-panel {
     width: min(300px, 90vw);
+  }
+}
+
+/* ---------- Mobile landscape: chat mặc định thu gọn, nút raise gọn ---------- */
+
+@media (max-height: 560px) and (orientation: landscape) {
+  .table-view.side-open .side-panel {
+    width: min(280px, 46vw);
+  }
+
+  .chat-bubble {
+    max-width: 140px;
+    font-size: 11px;
+    padding: 4px 8px;
+  }
+
+  .raise-quick-row {
+    gap: 3px;
+  }
+
+  .quick-btn {
+    padding: 3px 6px;
+    font-size: 10px;
+  }
+
+  .allin-banner {
+    font-size: clamp(20px, 6vh, 36px);
   }
 }

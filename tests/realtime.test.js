@@ -56,6 +56,7 @@ function fakeRoom() {
           allIn: false,
           sittingOut: false,
           disconnected: false,
+          afk: true,
           leaveAfterHand: false,
           lastAction: 'call',
           revealed: false,
@@ -119,6 +120,9 @@ test('snapshot RTDB chỉ chứa dữ liệu công khai, ẩn bài tẩy chưa l
   // Ghế chưa lật bài: không có bài tẩy
   assert.deepEqual(snap.seats[0].holeCards, []);
   assert.equal(snap.seats[0].revealed, false);
+  // Nhãn AFK là dữ liệu công khai để mọi người thấy trên bàn
+  assert.equal(snap.seats[0].afk, true);
+  assert.equal(snap.seats[1].afk, false);
   // Ghế đã lật bài ở showdown: được phép công khai
   assert.deepEqual(snap.seats[1].holeCards, ['As', 'Kh']);
   // Ghế trống giữ nguyên null

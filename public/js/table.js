@@ -27,7 +27,176 @@
     lastResultNumber: null,
     tickTimer: null,
     historyRequestedFor: null,
+    // Hiệu ứng căng thẳng & chat bubble
+    audioCtx: null,
+    lastTickKey: '',
+    lastStreetKey: '',
+    lastFxKey: '',
+    streetFlashTimer: null,
+    bubbleTimers: new Map(),
+    unread: 0,
   };
+
+  // ---------------------------------------------------------------------------
+  // Tiện ích nâng cao: âm thanh (Web Audio), bong bóng chat, trạng thái side panel
+  // ---------------------------------------------------------------------------
+
+  function ensureAudio() {
+    if (P.audioCtx) return P.audioCtx;
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    try {
+      P.audioCtx = new Ctx();
+    } catch (_) {
+      P.audioCtx = null;
+    }
+    return P.audioCtx;
+  }
+
+  /** Phát một nốt ngắn bằng Web Audio (không dùng file âm thanh, không vi phạm CSP). */
+  function playTone(freq, duration, volume, delay) {
+    const ctx = P.audioCtx;
+    if (!ctx) return;
+    try {
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      const t0 = ctx.currentTime + (delay || 0);
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t0);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, volume), t0 + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + duration + 0.03);
+    } catch (_) {
+      // bỏ qua lỗi thiết bị âm thanh
+    }
+  }
+
+  /** Tiếng tích tắc khi đồng hồ < 5 giây: cao dần và to dần khi gần hết giờ. */
+  function playTickSound(remainSec) {
+    const urgency = Math.max(0, 5 - Math.min(5, remainSec));
+    const freq = 760 + urgency * 150;
+    const vol = 0.045 + urgency * 0.012;
+    playTone(freq, 0.085, vol, 0);
+  }
+
+  function playFxSound(kind) {
+    if (!P.audioCtx) return;
+    if (kind === 'allin') {
+      playTone(220, 0.22, 0.08, 0);
+      playTone(330, 0.26, 0.07, 0.1);
+    } else if (kind === 'showdown') {
+      playTone(523.25, 0.16, 0.06, 0);
+      playTone(659.25, 0.18, 0.06, 0.1);
+      playTone(783.99, 0.24, 0.07, 0.2);
+    }
+  }
+
+  function isMobileOverlay() {
+    return window.matchMedia('(max-width: 920px)').matches;
+  }
+
+  /** Side panel (chat + lịch sử) có đang hiển thị không. */
+  function isSideVisible() {
+    const view = document.getElementById('table-view');
+    if (!view) return false;
+    return isMobileOverlay() ? view.classList.contains('side-open') : !view.classList.contains('side-collapsed');
+  }
+
+  function isChatVisible() {
+    return isSideVisible() && P.sideTab === 'chat';
+  }
+
+  function updateUnreadBadge() {
+    const btn = document.querySelector('#table-header .side-toggle');
+    if (!btn) return;
+    let badge = btn.querySelector('.side-unread');
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.className = 'side-unread hidden';
+      btn.appendChild(badge);
+    }
+    badge.textContent = P.unread > 9 ? '9+' : String(P.unread);
+    badge.classList.toggle('hidden', P.unread <= 0);
+    btn.classList.toggle('has-unread', P.unread > 0);
+    btn.setAttribute('aria-expanded', String(isSideVisible()));
+    btn.setAttribute('aria-label', P.unread > 0 ? `Chat và lịch sử (${P.unread} tin chưa đọc)` : 'Chat và lịch sử');
+  }
+
+  function bubbleLayer() {
+    const view = document.getElementById('table-view');
+    if (!view) return null;
+    let layer = document.getElementById('chat-bubbles');
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.id = 'chat-bubbles';
+      layer.className = 'chat-bubbles';
+      layer.setAttribute('aria-hidden', 'true');
+      view.appendChild(layer);
+    }
+    return layer;
+  }
+
+  function clearBubbles() {
+    for (const entry of P.bubbleTimers.values()) {
+      if (!entry) continue;
+      clearTimeout(entry.hide);
+      clearTimeout(entry.remove);
+    }
+    P.bubbleTimers.clear();
+    const layer = document.getElementById('chat-bubbles');
+    if (layer) layer.innerHTML = '';
+  }
+
+  /** Hiện bong bóng thoại nhỏ cạnh/trên avatar người gửi (tự ẩn sau ~4.5 giây). */
+  function showBubble(msg) {
+    const s = P.state;
+    if (!s || !msg || msg.type !== 'user' || !msg.userId) return;
+    const seatIdx = s.seats.findIndex((p) => p && String(p.userId) === String(msg.userId));
+    if (seatIdx < 0) return;
+    const view = document.getElementById('table-view');
+    const layer = bubbleLayer();
+    const seatEl = document.querySelector(`#table-stage .seat[data-seat="${seatIdx}"]`);
+    if (!view || !layer || !seatEl) return;
+
+    const key = String(msg.userId);
+    const prev = P.bubbleTimers.get(key);
+    if (prev) {
+      clearTimeout(prev.hide);
+      clearTimeout(prev.remove);
+      P.bubbleTimers.delete(key);
+    }
+    layer.querySelectorAll(`.chat-bubble[data-user="${CSS.escape(key)}"]`).forEach((el) => el.remove());
+
+    const viewRect = view.getBoundingClientRect();
+    const seatRect = seatEl.getBoundingClientRect();
+    const below = seatRect.top - viewRect.top < viewRect.height * 0.42;
+    const bubble = document.createElement('div');
+    bubble.className = `chat-bubble ${below ? 'is-below' : 'is-above'}`;
+    bubble.dataset.user = key;
+    bubble.textContent = String(msg.text || '').slice(0, 240);
+    const centerX = seatRect.left - viewRect.left + seatRect.width / 2;
+    const clampedX = Math.max(72, Math.min(viewRect.width - 72, centerX));
+    bubble.style.left = `${clampedX.toFixed(1)}px`;
+    bubble.style.top = `${(below ? seatRect.bottom - viewRect.top + 6 : seatRect.top - viewRect.top - 6).toFixed(1)}px`;
+    layer.appendChild(bubble);
+
+    // Lưu cả 2 timer trong 1 object (setTimeout trong trình duyệt trả về number, không gắn thuộc tính được)
+    const entry = { hide: null, remove: null };
+    entry.hide = setTimeout(() => {
+      bubble.classList.add('is-leaving');
+      entry.remove = setTimeout(() => {
+        bubble.remove();
+        const cur = P.bubbleTimers.get(key);
+        if (cur === entry) P.bubbleTimers.delete(key);
+      }, 280);
+    }, 4500);
+    P.bubbleTimers.set(key, entry);
+  }
 
   const STREET_LABELS = {
     preflop: 'Pre-Flop',
@@ -111,19 +280,39 @@
     P.clockOffset = (state.serverTime || Date.now()) - Date.now();
     P.lastResultNumber = state.lastResult ? state.lastResult.handNumber : null;
     P.historyRequestedFor = null;
+    P.unread = 0;
+    P.lastTickKey = '';
+    P.lastStreetKey = '';
+    P.lastFxKey = '';
+    if (P.streetFlashTimer) {
+      clearTimeout(P.streetFlashTimer);
+      P.streetFlashTimer = null;
+    }
+    clearBubbles();
+
+    // Mặc định: desktop mở side panel; mobile (kể cả mobile landscape) thu gọn để không che bàn
+    const view = document.getElementById('table-view');
+    if (view) view.classList.remove('side-open', 'side-collapsed');
 
     renderHeader();
     renderStage(true);
     renderActionBar(true);
     renderSide(true);
+    updateUnreadBadge();
     startTick();
   }
 
   function close() {
     stopTick();
+    clearBubbles();
+    if (P.streetFlashTimer) {
+      clearTimeout(P.streetFlashTimer);
+      P.streetFlashTimer = null;
+    }
     P.state = null;
     P.chat = [];
     P.history = [];
+    P.unread = 0;
   }
 
   function update(state) {
@@ -165,8 +354,9 @@
       <button type="button" class="icon-btn" data-action="copy-room" title="Sao chép mã phòng" aria-label="Sao chép mã phòng">${icon('copy', 16)}</button>
       <div class="th-balance" title="Số dư chip khả dụng của bạn"><span class="chip-icon">₵</span><small>Số dư</small><span data-balance>${fmt(s.me.balance)}</span></div>
       <button type="button" class="icon-btn ${fourColor ? 'is-active' : ''}" data-action="toggle-fourcolor" title="Bật/tắt bộ bài 4 màu" aria-label="Bộ bài 4 màu">${icon('settings', 17)}</button>
-      <button type="button" class="icon-btn side-toggle" data-action="toggle-side" title="Chat &amp; lịch sử" aria-label="Chat và lịch sử">${icon('chat', 17)}</button>
+      <button type="button" class="icon-btn side-toggle" data-action="toggle-side" title="Ẩn/hiện chat &amp; lịch sử" aria-label="Chat và lịch sử" aria-expanded="true">${icon('chat', 17)}<span class="side-unread hidden"></span></button>
     `;
+    updateUnreadBadge();
     if (window.App && typeof window.App.refreshRtdbPill === 'function') window.App.refreshRtdbPill();
   }
 
@@ -196,13 +386,21 @@
     }
 
     const potValue = hand ? hand.pot : res ? res.totalPot : 0;
-    const street = hand ? hand.street : res ? (res.street === 'showdown' ? 'showdown' : 'fold') : null;
     const handNumber = hand ? hand.handNumber : res ? res.handNumber : null;
+    const isShowdown = Boolean(!hand && res && res.street === 'showdown');
+    const allInSeats = hand ? s.seats.filter((p) => p && p.inHand && p.allIn && !p.folded) : [];
+    const bigPot = Number(potValue) >= Number(s.bigBlind || 20) * 20;
 
-    // Kết quả ván (banner giữa bàn)
+    // Hiệu ứng căng thẳng: viền sáng/vignette khi all-in, showdown hoặc pot lớn
+    const arenaClasses = ['table-arena'];
+    if (isShowdown) arenaClasses.push('fx-showdown');
+    if (allInSeats.length) arenaClasses.push('fx-allin');
+    if (bigPot || allInSeats.length || isShowdown) arenaClasses.push('fx-bigpot');
+
+    // Kết quả ván (banner giữa bàn) — làm nổi bật người thắng + số chip
     let resultHtml = '';
     if (!hand && res && res.winners && res.winners.length) {
-      resultHtml = `<div class="result-banner">${res.winners
+      resultHtml = `<div class="result-banner ${isShowdown ? 'is-showdown' : 'is-fold'}">${res.winners
         .map(
           (w) => `<div class="result-line">${icon('trophy', 13)}<strong>${esc(w.displayName)}</strong> thắng
             <span class="amount">${fmt(w.amount)}</span>
@@ -238,7 +436,8 @@
     const ownHtml = ownDockHtml(s, hand, res);
 
     stage.innerHTML = `
-      <div class="table-arena">
+      <div class="${arenaClasses.join(' ')}">
+        <div class="table-fx" aria-hidden="true"><div class="fx-vignette"></div></div>
         <div class="poker-table" aria-hidden="true">
           <div class="table-rail"></div>
           <div class="table-felt">
@@ -248,6 +447,7 @@
         </div>
         <div class="table-center">
           <div class="table-pot"><span class="chip-icon">₵</span>Pot <strong>${fmt(potValue)}</strong></div>
+          ${allInSeats.length ? '<div class="allin-banner" aria-hidden="true">ALL-IN</div>' : ''}
           <div class="board-row" aria-label="Bài chung">${boardHtml(board, winningSet, animateBoard)}</div>
           <div class="table-meta">${metaText}<span class="dot"></span>Blinds ${fmt(s.smallBlind)}/${fmt(s.bigBlind)}</div>
           ${resultHtml}
@@ -256,6 +456,34 @@
         ${ownHtml}
       </div>
     `;
+
+    // Hiệu ứng Turn / River: viền sáng + rung nhẹ khi mở lá mới
+    const streetKey = hand ? `${s.id}:${hand.handNumber}:${hand.street}` : '';
+    if (streetKey !== P.lastStreetKey) {
+      const prevKey = P.lastStreetKey;
+      P.lastStreetKey = streetKey;
+      if (hand && prevKey && (hand.street === 'turn' || hand.street === 'river')) {
+        const arena = stage.querySelector('.table-arena');
+        if (arena) {
+          arena.classList.add('fx-street', `fx-${hand.street}`);
+          if (P.streetFlashTimer) clearTimeout(P.streetFlashTimer);
+          P.streetFlashTimer = setTimeout(() => {
+            P.streetFlashTimer = null;
+            const cur = stage.querySelector('.table-arena');
+            if (cur) cur.classList.remove('fx-street', 'fx-turn', 'fx-river');
+          }, 1400);
+        }
+      }
+    }
+
+    // Âm thanh nhẹ khi all-in / showdown mới xuất hiện (chỉ phát sau khi người dùng đã tương tác)
+    const fxKey = `${s.id}:${handNumber || 0}:${isShowdown ? 'sd' : 'h'}:${allInSeats.length > 0 ? 'a' : 'n'}`;
+    if (fxKey !== P.lastFxKey) {
+      const prevFx = P.lastFxKey;
+      P.lastFxKey = fxKey;
+      if (isShowdown && !prevFx.endsWith(':sd:n') && !prevFx.includes(':sd:')) playFxSound('showdown');
+      else if (allInSeats.length) playFxSound('allin');
+    }
 
     updateTurnRing();
   }
@@ -280,8 +508,9 @@
     if (!isMe) {
       if (revealedCards) {
         const bestSet = new Set((p.bestCards && p.bestCards.length ? p.bestCards : rp ? rp.bestCards : []) || []);
-        cardsHtml = `<div class="seat-cards is-revealed">${p.holeCards
-          .map((c) => Cards.cardHtml(c, { size: 'mini', highlight: !hand && bestSet.has(c) }))
+        const reveal = !hand ? ' is-reveal' : '';
+        cardsHtml = `<div class="seat-cards is-revealed${reveal}">${p.holeCards
+          .map((c, ci) => Cards.cardHtml(c, { size: 'mini', highlight: !hand && bestSet.has(c) || (!hand && winner) }).replace('class="playing-card', `style="--ci:${ci}" class="playing-card`))
           .join('')}</div>`;
       } else if (activeHand && p.hasCards && !folded) {
         cardsHtml = `<div class="seat-cards">${Cards.cardHtml('', { size: 'mini', faceDown: true })}${Cards.cardHtml('', {
@@ -304,6 +533,8 @@
 
     // Chip trạng thái
     const states = [];
+    // Nhãn AFK khi người chơi đã hết giờ (không phản hồi) trong ván
+    if (p.afk) states.push('<span class="state-chip afk" title="Không phản hồi khi hết giờ">AFK</span>');
     if (activeHand) {
       if (p.allIn) states.push('<span class="state-chip allin">Tất tay</span>');
       else if (folded) states.push('<span class="state-chip folded">Đã úp</span>');
@@ -323,7 +554,8 @@
 
     const handName = !hand && p.revealed && (p.handName || (rp && rp.handName)) ? `<div class="seat-handname">${esc(p.handName || rp.handName)}</div>` : '';
 
-    return `<div class="${classes.join(' ')}" style="${style}" data-seat="${p.seatIndex}">
+    const allInNow = Boolean(activeHand && p.allIn && !p.folded);
+    return `<div class="${classes.join(' ')}${allInNow ? ' is-allin' : ''}" style="${style}" data-seat="${p.seatIndex}">
       <div class="seat-body">
         <div class="seat-avatar-wrap"><div class="seat-avatar">${esc(p.avatar || '♠')}</div></div>
         <div class="seat-meta">
@@ -395,18 +627,43 @@
 
   function updateTurnRing() {
     const s = P.state;
-    if (!s || !s.hand) return;
+    if (!s || !s.hand) {
+      P.lastTickKey = '';
+      return;
+    }
     const hand = s.hand;
     const seatEl = document.querySelector(`#table-stage .seat[data-seat="${hand.currentTurnSeat}"]`);
     if (!seatEl) return;
     const now = Date.now() + P.clockOffset;
     const total = Math.max(1, hand.turnTimeMs || 30000);
     const remain = Math.max(0, hand.turnDeadline - now);
+    const remainSec = remain / 1000;
     const p = Math.min(1, remain / total);
+    // Căng thẳng: dưới 5 giây → đồng hồ đỏ rực, pulse nhanh
+    const urgent = remain > 0 && remain <= 5000;
     const wrap = seatEl.querySelector('.seat-avatar-wrap');
-    if (wrap) wrap.style.setProperty('--p', p.toFixed(3));
+    if (wrap) {
+      wrap.style.setProperty('--p', p.toFixed(3));
+      wrap.classList.toggle('timer-danger', urgent);
+    }
     const timerEl = seatEl.querySelector('.seat-timer');
-    if (timerEl) timerEl.textContent = `${Math.max(0, Math.ceil(remain / 1000))}s`;
+    if (timerEl) {
+      timerEl.textContent = `${Math.max(0, Math.ceil(remain / 1000))}s`;
+      timerEl.classList.toggle('is-danger', urgent);
+    }
+    const turnBody = seatEl.querySelector('.seat-body');
+    if (turnBody) turnBody.classList.toggle('is-urgent', urgent);
+
+    // Âm thanh tích tắc tăng dần: mỗi giây một lần khi còn ≤ 5 giây
+    if (urgent) {
+      const secKey = `${hand.handNumber}:${hand.street}:${hand.currentTurnSeat}:${Math.ceil(remainSec)}`;
+      if (secKey !== P.lastTickKey) {
+        P.lastTickKey = secKey;
+        playTickSound(remainSec);
+      }
+    } else {
+      P.lastTickKey = '';
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -520,15 +777,22 @@
         ${
           canRaise
             ? `<div class="raise-box">
-                <div class="raise-top">
+                <div class="raise-quick-row" aria-label="Tăng nhanh mức cược">
+                  <button type="button" class="quick-btn qb-minus" data-action="quick" data-quick="minus" title="Giảm ${fmt(s.bigBlind)} chip" aria-label="Giảm ${fmt(s.bigBlind)}">−</button>
+                  <button type="button" class="quick-btn" data-action="quick" data-quick="plus1bb" title="Cộng thêm 1 Big Blind">+1 BB</button>
+                  <button type="button" class="quick-btn" data-action="quick" data-quick="plus50" title="Cộng thêm 50 chip">+50</button>
+                  <button type="button" class="quick-btn" data-action="quick" data-quick="plus100" title="Cộng thêm 100 chip">+100</button>
+                  <span class="quick-sep" aria-hidden="true"></span>
                   <button type="button" class="quick-btn" data-action="quick" data-quick="half" title="Tố nửa pot">½ Pot</button>
                   <button type="button" class="quick-btn" data-action="quick" data-quick="pot" title="Tố bằng pot">Pot</button>
-                  <button type="button" class="quick-btn" data-action="quick" data-quick="max" title="Tố tối đa">Max</button>
+                  <button type="button" class="quick-btn qb-allin" data-action="quick" data-quick="max" title="Tố tối đa (All-in)">All-in</button>
+                </div>
+                <div class="raise-top">
+                  <input type="range" class="raise-slider" id="raise-slider" min="${legal.minRaiseTo}" max="${legal.maxRaiseTo}" step="${Math.max(1, s.smallBlind)}" value="${legal.minRaiseTo}" aria-label="Thanh trượt mức ${raiseVerb.toLowerCase()}">
                   <span class="raise-value">${raiseVerb}
                     <input type="number" id="raise-input" inputmode="numeric" min="${legal.minRaiseTo}" max="${legal.maxRaiseTo}" step="1" value="${legal.minRaiseTo}" aria-label="Mức ${raiseVerb.toLowerCase()}">
                   </span>
                 </div>
-                <input type="range" class="raise-slider" id="raise-slider" min="${legal.minRaiseTo}" max="${legal.maxRaiseTo}" step="${Math.max(1, s.smallBlind)}" value="${legal.minRaiseTo}" aria-label="Thanh trượt mức ${raiseVerb.toLowerCase()}">
               </div>
               <button type="button" class="btn btn-green ab-btn-raise" data-action="raise" id="btn-raise">${raiseVerb} <span class="sub">${fmt(legal.minRaiseTo)}</span></button>`
             : ''
@@ -575,12 +839,23 @@
   }
 
   function quickRaise(kind) {
-    const legal = P.state && P.state.me.legalActions;
+    const s = P.state;
+    const legal = s && s.me.legalActions;
     if (!legal || !legal.canRaise) return;
-    const sb = Math.max(1, P.state.smallBlind);
+    const sb = Math.max(1, s.smallBlind);
+    const bb = Math.max(2, s.bigBlind || sb * 2);
+    const cur = Number.isFinite(P.raiseValue) && P.raiseValue !== null ? P.raiseValue : legal.minRaiseTo;
     let target;
     if (kind === 'max') {
       target = legal.maxRaiseTo;
+    } else if (kind === 'plus1bb') {
+      target = cur + bb;
+    } else if (kind === 'plus50') {
+      target = cur + 50;
+    } else if (kind === 'plus100') {
+      target = cur + 100;
+    } else if (kind === 'minus') {
+      target = cur - bb;
     } else if (kind === 'pot') {
       target = legal.currentBet + legal.pot + legal.toCall;
       target = Math.round(target / sb) * sb;
@@ -588,8 +863,16 @@
       target = legal.currentBet + Math.round((legal.pot + legal.toCall) / 2);
       target = Math.round(target / sb) * sb;
     }
-    target = Math.max(legal.minRaiseTo, Math.min(legal.maxRaiseTo, target));
+    // Luôn kẹp trong [minRaiseTo, maxRaiseTo] (maxChips khả dụng)
+    target = Math.max(legal.minRaiseTo, Math.min(legal.maxRaiseTo, Math.round(target)));
     setRaiseValue(target);
+    // Nhấp nháy nhẹ nút xác nhận để người chơi thấy rõ mức vừa chọn
+    const btn = document.getElementById('btn-raise');
+    if (btn) {
+      btn.classList.remove('bump');
+      void btn.offsetWidth;
+      btn.classList.add('bump');
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -656,14 +939,29 @@
   }
 
   function appendChat(msg) {
+    if (!msg) return;
     P.chat.push(msg);
     if (P.chat.length > 120) P.chat.splice(0, P.chat.length - 120);
-    if (P.sideTab === 'chat') renderSide(true);
+    const isUserMsg = msg.type === 'user';
+    // Bong bóng thoại nhỏ cạnh avatar người gửi (kể cả tin emoji nhanh)
+    if (isUserMsg) showBubble(msg);
+    // Nếu khung chat đang mở đúng tab chat → vẽ lại và không tính chưa đọc
+    if (isChatVisible()) {
+      renderSide(true);
+      return;
+    }
+    // Khung chat đang ẩn (hoặc đang xem tab lịch sử) → cộng số tin chưa đọc
+    if (isUserMsg) {
+      P.unread += 1;
+      updateUnreadBadge();
+    }
   }
 
   function setSideTab(tab) {
     P.sideTab = tab === 'history' ? 'history' : 'chat';
+    if (P.sideTab === 'chat') P.unread = 0;
     renderSide(true);
+    updateUnreadBadge();
     if (P.sideTab === 'history') App.loadHandHistory();
   }
 
@@ -817,6 +1115,8 @@
     view.addEventListener('click', (e) => {
       const target = e.target.closest('[data-action]');
       if (!target || !view.contains(target)) return;
+      // Mở khóa Web Audio ngay từ tương tác đầu tiên (theo chính sách autoplay của trình duyệt)
+      ensureAudio();
       const action = target.dataset.action;
 
       // Hành động trong thanh điều khiển
@@ -836,11 +1136,23 @@
           App.toggleFourColor();
           renderHeader();
           break;
-        case 'toggle-side':
-          view.classList.toggle('side-open');
+        case 'toggle-side': {
+          let opening;
+          if (isMobileOverlay()) {
+            opening = !view.classList.contains('side-open');
+            view.classList.toggle('side-open', opening);
+          } else {
+            opening = view.classList.contains('side-collapsed');
+            view.classList.toggle('side-collapsed', !opening);
+          }
+          if (opening && P.sideTab === 'chat') P.unread = 0;
+          updateUnreadBadge();
           break;
+        }
         case 'close-side':
-          view.classList.remove('side-open');
+          if (isMobileOverlay()) view.classList.remove('side-open');
+          else view.classList.add('side-collapsed');
+          updateUnreadBadge();
           break;
         case 'side-tab':
           setSideTab(target.dataset.tab);

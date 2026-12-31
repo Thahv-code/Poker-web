@@ -51,7 +51,7 @@
 
           <ul class="auth-features">
             <li><span>♠</span>Luật chuẩn: Side Pot, Split Pot, All-in, Showdown</li>
-            <li><span>⚡</span>Đồng bộ real-time, tự động Check/Fold khi hết giờ</li>
+            <li><span>⚡</span>Đồng bộ real-time, tự động úp bài khi hết giờ hoặc mất kết nối</li>
             <li><span>🛡️</span>Bài tẩy được giữ kín tuyệt đối phía máy chủ</li>
           </ul>
         </div>
@@ -70,10 +70,10 @@
               </div>
               <div class="form-error hidden" id="login-error" role="alert"></div>
               <label class="field">
-                <span>Tên đăng nhập hoặc email</span>
+                <span>Tên đăng nhập</span>
                 <div class="input-wrap">
                   <span class="input-icon" data-icon="user"></span>
-                  <input id="login-identifier" name="identifier" type="text" autocomplete="username" placeholder="VD: minhpoker hoặc email" required>
+                  <input id="login-identifier" name="identifier" type="text" autocomplete="username" placeholder="VD: minhpoker" required>
                 </div>
               </label>
               <label class="field">
@@ -110,13 +110,6 @@
                   </div>
                 </label>
               </div>
-              <label class="field">
-                <span>Email</span>
-                <div class="input-wrap">
-                  <span class="input-icon" data-icon="mail"></span>
-                  <input id="reg-email" name="email" type="email" autocomplete="email" placeholder="ban@email.com" required>
-                </div>
-              </label>
               <div class="field-row">
                 <label class="field">
                   <span>Mật khẩu</span>

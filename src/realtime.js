@@ -64,6 +64,7 @@ function publicSeat(p) {
     allIn: Boolean(p.allIn),
     sittingOut: Boolean(p.sittingOut),
     disconnected: Boolean(p.disconnected),
+    afk: Boolean(p.afk),
     leaveAfterHand: Boolean(p.leaveAfterHand),
     lastAction: p.lastAction || null,
     revealed: Boolean(p.revealed),
@@ -175,6 +176,7 @@ function createDisabled(databaseUrl) {
     enabled: false,
     databaseUrl: databaseUrl || null,
     syncRoom() {},
+    removeRoom() {},
     syncLobby() {},
     syncAll() {},
     async shutdown() {},
@@ -214,7 +216,7 @@ function createRealtimeSync() {
 
   console.log(`[rtdb] Đồng bộ server → Firebase Realtime Database: ${databaseUrl}`);
 
-  /** @type {Map<string, { timer: NodeJS.Timeout | null, latest: any, lastAt: number }>} */
+  /** @type {Map<string, { timer: NodeJS.Timeout | null, latest: any, hasPending: boolean, lastAt: number }>} */
   const writers = new Map();
   let lastErrorAt = 0;
 
@@ -240,20 +242,23 @@ function createRealtimeSync() {
       clearTimeout(w.timer);
       w.timer = null;
     }
-    if (w.latest === null) return Promise.resolve();
+    if (!w.hasPending) return Promise.resolve();
     const value = w.latest;
     w.latest = null;
+    w.hasPending = false;
     w.lastAt = Date.now();
+    // value = null → xoá node trên RTDB (dùng khi phòng rỗng bị xóa)
     return writeNow(pathKey, value);
   }
 
   function scheduleWrite(pathKey, value) {
     let w = writers.get(pathKey);
     if (!w) {
-      w = { timer: null, latest: null, lastAt: 0 };
+      w = { timer: null, latest: null, hasPending: false, lastAt: 0 };
       writers.set(pathKey, w);
     }
     w.latest = value;
+    w.hasPending = true;
     if (w.timer) return;
     const delay = Math.max(0, MIN_WRITE_INTERVAL_MS - (Date.now() - w.lastAt));
     w.timer = setTimeout(() => {
@@ -271,6 +276,12 @@ function createRealtimeSync() {
     syncRoom(room) {
       if (!room || room.id === undefined || room.id === null) return;
       scheduleWrite(`poker_rooms/${room.id}`, buildPublicRoomSnapshot(room));
+    },
+
+    /** Xoá bản sao công khai của phòng khi phòng rỗng bị xoá khỏi hệ thống. */
+    removeRoom(roomId) {
+      if (roomId === undefined || roomId === null) return;
+      scheduleWrite(`poker_rooms/${roomId}`, null);
     },
 
     /** Ghi danh sách phòng cho sảnh chờ (thay thế toàn bộ node `lobby`). */
