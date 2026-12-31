@@ -769,7 +769,25 @@
   // ---------------------------------------------------------------------------
   // REST API Adapter
   // ---------------------------------------------------------------------------
+  function withTimeout(promise, ms, message) {
+    let timer;
+    return Promise.race([
+      promise.finally(() => clearTimeout(timer)),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(apiError(message || 'Kết nối Firebase quá thời gian. Vui lòng thử lại.', 504, 'TIMEOUT')), ms);
+      }),
+    ]);
+  }
+
   async function handleRequest(path, options = {}, token = '') {
+    return withTimeout(
+      handleRequestInner(path, options, token),
+      12000,
+      'Không kết nối được Firebase Realtime Database (quá thời gian). Hãy kiểm tra mạng, tắt chặn quảng cáo hoặc tải lại trang (Ctrl+F5).'
+    );
+  }
+
+  async function handleRequestInner(path, options = {}, token = '') {
     const { method = 'GET', body } = options;
     const url = new URL(path, 'https://firebase.local');
     const pathname = url.pathname;

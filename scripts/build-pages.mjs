@@ -65,8 +65,8 @@ function buildCspMeta(backendUrl) {
 
   const csp = [
     "default-src 'self'",
-    // googletagmanager.com = script gtag mà Firebase Analytics tự chèn
-    "script-src 'self' https://www.googletagmanager.com",
+    // googletagmanager.com = script gtag mà Firebase Analytics tự chèn; firebasedatabase/firebaseio = fallback JSONP của RTDB
+    "script-src 'self' https://www.googletagmanager.com https://*.firebasedatabase.app https://*.firebaseio.com",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com",
