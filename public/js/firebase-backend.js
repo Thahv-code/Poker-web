@@ -15,8 +15,14 @@
   const MAX_CHAT = 40;
   const MAX_HISTORY_PER_ROOM = 30;
   const TURN_TIME_MS = 30000;
-  // Mặc định cố định cho phòng mới (form tạo bàn chỉ còn tên / số ghế / mật khẩu)
-  const ROOM_DEFAULTS = { smallBlind: 10, bigBlind: 20, minBuyIn: 1000, maxBuyIn: 4000, maxSeats: 6 };
+  // Mặc định cố định cho phòng mới (form tạo bàn chỉ còn tên / số ghế / mật khẩu).
+  // Buy-in không còn giới hạn tối thiểu/tối đa: chỉ cần > 0 và ≤ số dư hiện có.
+  const ROOM_DEFAULTS = { smallBlind: 10, bigBlind: 20, maxSeats: 6 };
+  // Avatar: emoji có sẵn, URL ảnh http(s) hoặc data URL JPEG/PNG/WebP đã crop 1:1 & nén ≤ 256×256.
+  const AVATARS = ['♠', '♥', '♦', '♣', '🦊', '🐯', '🐼', '🦁', '🐸', '🐺', '🦅', '🐲', '😎', '🧠', '🎯', '⚡'];
+  const AVATAR_MAX_BYTES = 150 * 1024;
+  const AVATAR_MAX_URL_LENGTH = 500;
+  const AVATAR_DATA_URL_RE = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
   // Ghost player / AFK: mất kết nối quá ~12 giây → tự ép úp + thu hồi ghế
   const DISCONNECT_GRACE_MS = 12000;
   const PRESENCE_HEARTBEAT_MS = 4000;
@@ -106,8 +112,60 @@
     return actual === expected;
   }
 
+  /** Kiểm tra magic bytes ảnh (JPEG/PNG/WebP) để chặn data URL giả mạo. */
+  function matchesImageMagic(bytes, mime) {
+    if (!bytes || bytes.length < 12) return false;
+    if (mime === 'jpeg') return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+    if (mime === 'png') {
+      return bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+    }
+    if (mime === 'webp') {
+      return String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) === 'RIFF' && String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]) === 'WEBP';
+    }
+    return false;
+  }
+
+  /**
+   * Chuẩn hoá & kiểm tra avatar người dùng gửi lên (giống validateAvatar phía Node).
+   * Trả về chuỗi avatar hợp lệ hoặc null nếu không hợp lệ.
+   */
+  function validateAvatar(value) {
+    if (typeof value !== 'string') return null;
+    const v = value.trim();
+    if (!v) return null;
+    if (AVATARS.includes(v)) return v;
+    if (v.length <= AVATAR_MAX_URL_LENGTH && /^https?:\/\/[^\s"'<>\\]+$/i.test(v)) {
+      try {
+        const parsed = new URL(v);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return v;
+      } catch (_) {
+        return null;
+      }
+      return null;
+    }
+    const m = AVATAR_DATA_URL_RE.exec(v);
+    if (m) {
+      if (v.length > Math.ceil((AVATAR_MAX_BYTES * 4) / 3) + 80) return null;
+      let bin;
+      try {
+        bin = atob(m[2]);
+      } catch (_) {
+        return null;
+      }
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      if (!bytes.length || bytes.length > AVATAR_MAX_BYTES) return null;
+      if (!matchesImageMagic(bytes, m[1])) return null;
+      return v;
+    }
+    return null;
+  }
+
   function sanitizeUser(u) {
     if (!u) return null;
+    const st = u.stats && typeof u.stats === 'object' ? u.stats : {};
+    const totalHands = Number(st.handsPlayed) || 0;
+    const handsWon = Number(st.handsWon) || 0;
     return {
       id: u.id,
       username: u.username,
@@ -117,11 +175,18 @@
       role: u.role || 'player',
       balance: Number(u.balance) || 0,
       status: u.status || 'active',
+      isLocked: u.status === 'locked',
       createdAt: u.createdAt || nowIso(),
+      // Tên field thống nhất với Node / Hồ sơ / Bảng xếp hạng / Lịch sử
+      totalHands,
+      handsWon,
+      gamesPlayed: totalHands,
+      gamesWon: handsWon,
+      winRate: totalHands > 0 ? Math.round((handsWon / totalHands) * 100) : 0,
       stats: {
-        handsPlayed: Number(u.stats && u.stats.handsPlayed) || 0,
-        handsWon: Number(u.stats && u.stats.handsWon) || 0,
-        netProfit: Number(u.stats && u.stats.netProfit) || 0,
+        handsPlayed: totalHands,
+        handsWon,
+        netProfit: Number(st.netProfit) || 0,
       },
     };
   }
@@ -152,6 +217,53 @@
     const u = await client.dbGet(`sf_users/${uid}`);
     if (!u || u.status === 'locked') return null;
     return u;
+  }
+
+  /**
+   * Đồng bộ avatar / tên hiển thị mới vào các ghế người chơi đang ngồi trong mọi phòng RTDB
+   * (serverless không có server riêng nên client tự ghi). Mọi client khác nhận cập nhật qua watch().
+   */
+  async function syncProfileToRooms(client, userId, profile = {}) {
+    try {
+      const rooms = await client.dbGet('sf_rooms');
+      if (!rooms || typeof rooms !== 'object') return;
+      for (const key of Object.keys(rooms)) {
+        const room = rooms[key];
+        if (!room || typeof room !== 'object') continue;
+        const seats = normalizeSeats(room.seats, room.maxSeats || ROOM_DEFAULTS.maxSeats);
+        let mine = false;
+        for (const p of seats) {
+          if (p && p.userId === userId) {
+            if (profile.avatar) p.avatar = profile.avatar;
+            if (profile.displayName) p.displayName = profile.displayName;
+            mine = true;
+          }
+        }
+        if (!mine) continue;
+        await client.dbTransaction(`sf_rooms/${key}`, (cur) => {
+          if (!cur || typeof cur !== 'object') return undefined;
+          const curSeats = normalizeSeats(cur.seats, cur.maxSeats || ROOM_DEFAULTS.maxSeats);
+          let changed = false;
+          for (const p of curSeats) {
+            if (p && p.userId === userId) {
+              if (profile.avatar && p.avatar !== profile.avatar) {
+                p.avatar = profile.avatar;
+                changed = true;
+              }
+              if (profile.displayName && p.displayName !== profile.displayName) {
+                p.displayName = profile.displayName;
+                changed = true;
+              }
+            }
+          }
+          if (!changed) return undefined;
+          cur.seats = curSeats;
+          return cur;
+        });
+      }
+    } catch (_) {
+      // bỏ qua lỗi đồng bộ ghế — hồ sơ đã được lưu
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -425,21 +537,39 @@
     const totalPot = seats.reduce((s, p) => s + (p ? Number(p.committed) || 0 : 0), 0);
     const winners = [];
     const playersSummary = [];
+    // Mã ván duy nhất: roomId + số ván + thời điểm bắt đầu (ms) — khóa chống trùng lịch sử/thống kê
+    const handId = `r${room.id}-h${hand.handNumber}-${Date.parse(hand.startedAt) || Date.now()}`;
+    const wonBySeat = new Map();
+    let potResults = [];
 
     if (byFold) {
+      // Thắng do tất cả người khác úp bài: người còn lại nhận toàn bộ pot
       const last = seats.find((p) => p && p.inHand && !p.folded);
       if (last) {
         last.stack += totalPot;
+        wonBySeat.set(last.seatIndex, totalPot);
         winners.push({
           seat: last.seatIndex,
+          userId: last.userId,
+          uid: last.userId,
+          username: last.username || null,
           displayName: last.displayName,
           avatar: last.avatar,
+          isBot: false,
           amount: totalPot,
-          handName: 'Đối thủ úp bài',
+          amountWon: totalPot,
+          net: totalPot - Number(last.committed || 0),
+          handName: null,
           bestCards: [],
           revealed: false,
           holeCards: [],
         });
+        potResults = [{
+          amount: totalPot,
+          eligible: [last.seatIndex],
+          contested: false,
+          winners: [{ seat: last.seatIndex, amount: totalPot }],
+        }];
       }
       for (const p of seats) {
         if (!p || !p.inHand) continue;
@@ -447,20 +577,24 @@
         playersSummary.push({
           seat: p.seatIndex,
           userId: p.userId,
+          username: p.username || null,
           displayName: p.displayName,
           avatar: p.avatar,
-          folded: p.folded,
-          allIn: p.allIn,
-          committed: p.committed,
+          isBot: false,
+          folded: Boolean(p.folded),
+          allIn: Boolean(p.allIn),
+          committed: Number(p.committed) || 0,
           won,
-          net: won - p.committed,
+          net: won - (Number(p.committed) || 0),
           handName: null,
           bestCards: [],
           revealed: false,
           holeCards: [],
+          lastAction: p.lastAction || null,
         });
       }
     } else {
+      // Showdown: chấm điểm mọi người còn lại
       const evalBySeat = new Map();
       for (const p of seats) {
         if (!p || !p.inHand || p.folded) continue;
@@ -471,8 +605,9 @@
         p.bestCards = ev ? ev.cards.slice() : [];
       }
 
+      // Tính main pot / side pot; với từng pot ghi rõ người thắng + số chip được chia
+      // (đủ cho cả trường hợp split pot và nhiều side pot).
       const pots = computePots(seats);
-      const wonBySeat = new Map();
       for (const pot of pots) {
         const eligible = pot.eligible.filter((s) => evalBySeat.has(s));
         if (!eligible.length) continue;
@@ -489,12 +624,20 @@
         }
         const share = Math.floor(pot.amount / bestSeats.length);
         let rem = pot.amount - share * bestSeats.length;
+        const potWinners = [];
         for (const s of bestSeats) {
           const add = share + (rem > 0 ? 1 : 0);
           if (rem > 0) rem -= 1;
           seats[s].stack += add;
           wonBySeat.set(s, (wonBySeat.get(s) || 0) + add);
+          potWinners.push({ seat: s, amount: add });
         }
+        potResults.push({
+          amount: pot.amount,
+          eligible: pot.eligible,
+          contested: eligible.length >= 2,
+          winners: potWinners,
+        });
       }
 
       for (const p of seats) {
@@ -504,11 +647,17 @@
         if (won > 0) {
           winners.push({
             seat: p.seatIndex,
+            userId: p.userId,
+            uid: p.userId,
+            username: p.username || null,
             displayName: p.displayName,
             avatar: p.avatar,
+            isBot: false,
             amount: won,
+            amountWon: won,
+            net: won - (Number(p.committed) || 0),
             handName: ev ? ev.name : null,
-            bestCards: ev ? ev.cards : [],
+            bestCards: ev ? ev.cards.slice() : [],
             revealed: true,
             holeCards: p.holeCards || [],
           });
@@ -516,40 +665,52 @@
         playersSummary.push({
           seat: p.seatIndex,
           userId: p.userId,
+          username: p.username || null,
           displayName: p.displayName,
           avatar: p.avatar,
-          folded: p.folded,
-          allIn: p.allIn,
-          committed: p.committed,
+          isBot: false,
+          folded: Boolean(p.folded),
+          allIn: Boolean(p.allIn),
+          committed: Number(p.committed) || 0,
           won,
-          net: won - p.committed,
+          net: won - (Number(p.committed) || 0),
           handName: ev ? ev.name : null,
-          bestCards: ev ? ev.cards : [],
+          bestCards: ev ? ev.cards.slice() : [],
           revealed: Boolean(!p.folded),
           holeCards: !p.folded ? p.holeCards || [] : [],
+          lastAction: p.lastAction || null,
         });
       }
     }
 
     const result = {
+      handId,
+      roomId: Number(room.id),
+      roomName: room.name || '',
       handNumber: hand.handNumber,
       board: hand.board || [],
       street: byFold ? 'fold' : 'showdown',
       totalPot,
-      pots: computePots(seats),
+      pot: totalPot,
+      pots: potResults,
       startedAt: hand.startedAt,
       endedAt: nowIso(),
       winners,
       players: playersSummary,
     };
 
+    // Dọn toàn bộ cờ trạng thái ván của MỌI ghế để ván mới không bị kẹt ALL-IN / cược cũ / nhãn cũ.
+    // Giữ lại revealed/handName/bestCards/holeCards để UI hiển thị kết quả showdown tới ván kế tiếp
+    // (startNewHand sẽ reset nốt các trường này).
     for (const p of seats) {
       if (!p) continue;
       p.inHand = false;
+      p.folded = false;
       p.allIn = false;
       p.bet = 0;
       p.committed = 0;
       p.actedThisRound = false;
+      p.lastAction = null;
     }
 
     room.hand = null;
@@ -818,8 +979,6 @@
       hostName: room.hostName || '',
       smallBlind: Number(room.smallBlind) || ROOM_DEFAULTS.smallBlind,
       bigBlind: Number(room.bigBlind) || ROOM_DEFAULTS.bigBlind,
-      minBuyIn: Number(room.minBuyIn) || ROOM_DEFAULTS.minBuyIn,
-      maxBuyIn: Number(room.maxBuyIn) || ROOM_DEFAULTS.maxBuyIn,
       maxSeats: Number(room.maxSeats) || 6,
       isPrivate: Boolean(room.isPrivate),
       status: room.hand ? 'playing' : 'waiting',
@@ -859,23 +1018,25 @@
       const showCards = isMe || Boolean(p.revealed);
       const rp = resultBySeat.get(idx);
       const bestCards = Array.isArray(p.bestCards) && p.bestCards.length ? p.bestCards : rp && Array.isArray(rp.bestCards) ? rp.bestCards : [];
+      const inLiveHand = Boolean(room.hand);
       return {
         seatIndex: idx,
         userId: p.userId,
         displayName: p.displayName,
         avatar: p.avatar || '♠',
         stack: Number(p.stack) || 0,
-        bet: Number(p.bet) || 0,
-        committed: Number(p.committed) || 0,
-        inHand: Boolean(p.inHand),
-        folded: Boolean(p.folded),
-        allIn: Boolean(p.allIn),
+        // Cờ của ván hiện tại chỉ có hiệu lực khi đang có ván → không bao giờ lộ ALL-IN / cược cũ khi !hand
+        bet: inLiveHand ? Number(p.bet) || 0 : 0,
+        committed: inLiveHand ? Number(p.committed) || 0 : 0,
+        inHand: inLiveHand ? Boolean(p.inHand) : false,
+        folded: inLiveHand ? Boolean(p.folded) : Boolean(rp && rp.folded),
+        allIn: inLiveHand ? Boolean(p.allIn) : false,
         sittingOut: Boolean(p.sittingOut),
         disconnected: Boolean(p.disconnected),
         afk: Boolean(p.afk),
         afkStrikes: Number(p.afkStrikes) || 0,
         leaveAfterHand: Boolean(p.leaveAfterHand),
-        lastAction: p.lastAction || null,
+        lastAction: inLiveHand ? p.lastAction || null : null,
         revealed: Boolean(p.revealed),
         handName: p.handName || (rp && rp.handName) || null,
         bestCards,
@@ -911,8 +1072,6 @@
       hostName: room.hostName || '',
       smallBlind: Number(room.smallBlind) || ROOM_DEFAULTS.smallBlind,
       bigBlind: Number(room.bigBlind) || ROOM_DEFAULTS.bigBlind,
-      minBuyIn: Number(room.minBuyIn) || ROOM_DEFAULTS.minBuyIn,
-      maxBuyIn: Number(room.maxBuyIn) || ROOM_DEFAULTS.maxBuyIn,
       maxSeats: Number(room.maxSeats) || ROOM_DEFAULTS.maxSeats,
       isPrivate: Boolean(room.isPrivate),
       status: hand ? 'playing' : 'waiting',
@@ -1003,7 +1162,7 @@
         username,
         email,
         displayName,
-        avatar: '♠',
+        avatar: validateAvatar(body && body.avatar) || '♠',
         role: 'player',
         balance: STARTING_CHIPS,
         status: 'active',
@@ -1051,10 +1210,22 @@
     if (pathname === '/api/auth/me' && method === 'PATCH') {
       const user = await getCurrentUser(token);
       if (!user) throw apiError('Phiên đăng nhập không hợp lệ.', 401, 'UNAUTHORIZED');
-      const displayName = String((body && body.displayName) || user.displayName).trim().slice(0, 24);
-      const avatar = String((body && body.avatar) || user.avatar || '♠').slice(0, 4);
-      if (!displayName) throw apiError('Tên hiển thị không được để trống.');
+      const displayName = String((body && body.displayName) || user.displayName || '').trim().slice(0, 24);
+      if (displayName.length < 2) throw apiError('Tên hiển thị phải có ít nhất 2 ký tự.', 400, 'INVALID_DISPLAY_NAME');
+      // Avatar: emoji, URL ảnh http(s) hoặc data URL JPEG/PNG/WebP đã crop 1:1 & nén ≤ 256×256 (≤150KB)
+      let avatar = user.avatar || '♠';
+      if (body && Object.prototype.hasOwnProperty.call(body, 'avatar')) {
+        const nextAvatar = validateAvatar(body.avatar);
+        if (!nextAvatar) {
+          throw apiError('Avatar không hợp lệ. Chỉ nhận emoji có sẵn, URL ảnh http(s) hoặc ảnh JPEG/PNG/WebP đã nén (tối đa 150KB).', 400, 'INVALID_AVATAR');
+        }
+        avatar = nextAvatar;
+      }
       await client.dbUpdate(`sf_users/${user.id}`, { displayName, avatar });
+      // Đồng bộ avatar/tên mới vào ghế đang ngồi ở các phòng
+      if (avatar !== (user.avatar || '♠') || displayName !== (user.displayName || user.username)) {
+        await syncProfileToRooms(client, user.id, { avatar, displayName });
+      }
       return { user: sanitizeUser({ ...user, displayName, avatar }) };
     }
 
@@ -1094,8 +1265,7 @@
       };
       const smallBlind = Math.max(1, optNum(body && body.smallBlind, ROOM_DEFAULTS.smallBlind));
       const bigBlind = Math.max(smallBlind * 2, optNum(body && body.bigBlind, smallBlind === ROOM_DEFAULTS.smallBlind ? ROOM_DEFAULTS.bigBlind : smallBlind * 2));
-      const minBuyIn = Math.max(bigBlind, optNum(body && body.minBuyIn, Math.max(ROOM_DEFAULTS.minBuyIn, bigBlind * 50)));
-      const maxBuyIn = Math.max(minBuyIn, optNum(body && body.maxBuyIn, Math.max(ROOM_DEFAULTS.maxBuyIn, bigBlind * 200)));
+      // Không còn minBuyIn/maxBuyIn: buy-in do người chơi tự chọn (> 0 và ≤ số dư hiện có)
       const maxSeats = Math.min(9, Math.max(2, optNum(body && body.maxSeats, ROOM_DEFAULTS.maxSeats)));
       const password = String((body && body.password) || '').trim();
       const id = Date.now() % 1000000000;
@@ -1108,8 +1278,6 @@
         hostName: user.displayName,
         smallBlind,
         bigBlind,
-        minBuyIn,
-        maxBuyIn,
         maxSeats,
         isPrivate: Boolean(password),
         passwordHash: password ? await hashPassword(password) : null,
@@ -1137,38 +1305,118 @@
     }
 
     if (pathname === '/api/history' && method === 'GET') {
+      const user = await getCurrentUser(token);
+      if (!user) throw apiError('Bạn cần đăng nhập để xem lịch sử ván.', 401, 'UNAUTHORIZED');
       const roomId = url.searchParams.get('roomId');
-      const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit') || 30)));
+      const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') || 30)));
+
+      // Chuẩn hóa 1 bản ghi lịch sử về đúng shape UI cần (giống /api/history của Node):
+      // { handId, roomId, roomName, handNumber, pot, board, startedAt, endedAt, me, summary: { winners, players, ... } }
+      // đồng thời CHỈ trả về ván mà chính người chơi tham gia và ẩn bài tẩy của đối thủ chưa lật.
+      const shapeRecord = (h, fallbackRoomId) => {
+        if (!h || typeof h !== 'object') return null;
+        const players = Array.isArray(h.players) ? h.players : [];
+        const mePlayer = players.find((p) => p && String(p.userId) === String(user.id));
+        if (!mePlayer) return null;
+        const isVisible = (p) => Boolean(p.revealed) || String(p.userId) === String(user.id);
+        const winners = (Array.isArray(h.winners) ? h.winners : []).map((w) => ({
+          ...w,
+          uid: w.uid ?? w.userId ?? null,
+          amount: Number(w.amount ?? w.amountWon ?? 0),
+          amountWon: Number(w.amountWon ?? w.amount ?? 0),
+          holeCards: isVisible(w) ? w.holeCards || [] : [],
+        }));
+        const summary = {
+          handId: h.handId || null,
+          handNumber: h.handNumber,
+          board: Array.isArray(h.board) ? h.board : [],
+          street: h.street || 'showdown',
+          totalPot: Number(h.totalPot) || 0,
+          pots: Array.isArray(h.pots) ? h.pots : [],
+          startedAt: h.startedAt || null,
+          endedAt: h.endedAt || null,
+          winners,
+          players: players.map((p) => ({
+            ...p,
+            holeCards: isVisible(p) ? p.holeCards || [] : [],
+          })),
+        };
+        return {
+          id: h.handId || null,
+          handId: h.handId || null,
+          roomId: Number(h.roomId ?? fallbackRoomId) || null,
+          roomName: h.roomName || '',
+          handNumber: h.handNumber,
+          pot: Number(h.totalPot) || 0,
+          board: summary.board,
+          startedAt: summary.startedAt,
+          endedAt: summary.endedAt,
+          me: {
+            seat: mePlayer.seat,
+            net: Number(mePlayer.net) || 0,
+            won: Number(mePlayer.won) || 0,
+            committed: Number(mePlayer.committed) || 0,
+            folded: Boolean(mePlayer.folded),
+            handName: mePlayer.handName || null,
+            bestCards: Array.isArray(mePlayer.bestCards) ? mePlayer.bestCards : [],
+            holeCards: Array.isArray(mePlayer.holeCards) ? mePlayer.holeCards : [],
+          },
+          summary,
+        };
+      };
+
+      let rawRecords = [];
       if (roomId) {
         const raw = await client.dbGet(`sf_history/${roomId}`);
-        const list = raw ? Object.values(raw).sort((a, b) => new Date(b.endedAt || 0) - new Date(a.endedAt || 0)).slice(0, limit) : [];
-        return { history: list, hands: list };
-      }
-      const all = await client.dbGet('sf_history');
-      const flat = [];
-      if (all && typeof all === 'object') {
-        for (const rKey of Object.keys(all)) {
-          const group = all[rKey];
-          if (!group) continue;
-          for (const h of Object.values(group)) flat.push({ ...h, roomId: Number(rKey) });
+        if (raw && typeof raw === 'object') {
+          for (const h of Object.values(raw)) {
+            if (h && typeof h === 'object') rawRecords.push({ ...h, roomId: h.roomId ?? Number(roomId) });
+          }
+        }
+      } else {
+        const all = await client.dbGet('sf_history');
+        if (all && typeof all === 'object') {
+          for (const rKey of Object.keys(all)) {
+            const group = all[rKey];
+            if (!group || typeof group !== 'object') continue;
+            for (const h of Object.values(group)) {
+              if (h && typeof h === 'object') rawRecords.push({ ...h, roomId: h.roomId ?? Number(rKey) });
+            }
+          }
         }
       }
-      flat.sort((a, b) => new Date(b.endedAt || 0) - new Date(a.endedAt || 0));
-      const trimmed = flat.slice(0, limit);
-      return { history: trimmed, hands: trimmed };
+      rawRecords.sort((a, b) => new Date(b.endedAt || 0) - new Date(a.endedAt || 0));
+      const hands = rawRecords.map((h) => shapeRecord(h)).filter(Boolean).slice(0, limit);
+      return { hands, history: hands };
     }
 
     if (pathname === '/api/leaderboard' && method === 'GET') {
       const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') || 50)));
+      let meUser = null;
+      try { meUser = await getCurrentUser(token); } catch (_) { meUser = null; }
       const raw = await client.dbGet('sf_users');
       const players = raw
         ? Object.values(raw)
-            .filter((u) => u && u.id)
+            .filter((u) => u && u.id && (u.role || 'player') === 'player')
             .map(sanitizeUser)
-            .sort((a, b) => b.balance - a.balance)
+            .sort((a, b) => (b.balance - a.balance) || (b.handsWon - a.handsWon) || String(a.id).localeCompare(String(b.id)))
             .slice(0, limit)
+            .map((u, index) => ({
+              rank: index + 1,
+              id: u.id,
+              username: u.username,
+              displayName: u.displayName,
+              avatar: u.avatar,
+              balance: u.balance,
+              totalHands: u.totalHands,
+              handsWon: u.handsWon,
+              winRate: u.winRate,
+              isLocked: Boolean(u.isLocked),
+              isMe: Boolean(meUser && u.id === meUser.id),
+            }))
         : [];
-      return { leaderboard: players, players };
+      const meEntry = players.find((p) => p.isMe);
+      return { players, leaderboard: players, me: { rank: meEntry ? meEntry.rank : null } };
     }
 
     throw apiError(`Không tìm thấy API: ${method} ${pathname}`, 404, 'NOT_FOUND');
@@ -1204,37 +1452,77 @@
       }
     };
 
-    const recordHandHistory = async (client, roomId, result) => {
+    /**
+     * Lưu lịch sử ván + cộng thống kê người chơi.
+     * - Lịch sử ghi theo khóa handId (sf_history/{roomId}/{handId}) → gọi lặp lại không tạo bản trùng.
+     * - Thống kê chỉ cộng đúng 1 lần cho mỗi handId nhờ transaction nguyên tử "giành quyền"
+     *   trên sf_hand_stats/{handId}; sau đó cộng atomic theo từng user (dbTransaction sf_users/{id})
+     *   để nhiều client cùng hoàn tất ván không ghi đè mất số liệu của nhau.
+     * - gamesPlayed +1 cho mọi người tham gia; gamesWon +1 cho winners (kể cả chia pot).
+     */
+    const recordHandHistory = async (client, roomId, result, roomName) => {
       try {
-        await client.dbPush(`sf_history/${roomId}`, {
+        if (!result || !result.handId) return;
+        const handId = result.handId;
+        const totalPot = Number(result.totalPot) || 0;
+        const record = {
+          handId,
+          roomId: Number(roomId),
+          roomName: roomName || result.roomName || '',
           handNumber: result.handNumber,
-          board: result.board,
-          totalPot: result.totalPot,
-          winners: result.winners,
-          players: result.players,
-          endedAt: result.endedAt,
-        });
-        // Cập nhật thống kê người chơi
-        for (const p of result.players || []) {
-          if (!p.userId) continue;
-          const u = await client.dbGet(`sf_users/${p.userId}`);
-          if (!u) continue;
-          const st = u.stats || {};
-          await client.dbUpdate(`sf_users/${p.userId}`, {
-            stats: {
-              handsPlayed: (Number(st.handsPlayed) || 0) + 1,
-              handsWon: (Number(st.handsWon) || 0) + (p.won > 0 ? 1 : 0),
-              netProfit: (Number(st.netProfit) || 0) + (Number(p.net) || 0),
-            },
+          board: Array.isArray(result.board) ? result.board : [],
+          street: result.street || 'showdown',
+          totalPot,
+          pot: totalPot,
+          pots: Array.isArray(result.pots) ? result.pots : [],
+          winners: Array.isArray(result.winners) ? result.winners : [],
+          players: Array.isArray(result.players) ? result.players : [],
+          startedAt: result.startedAt || null,
+          endedAt: result.endedAt || nowIso(),
+        };
+        await client.dbSet(`sf_history/${roomId}/${handId}`, record);
+
+        // Giành quyền cộng thống kê đúng 1 lần cho ván này (transaction: đã có → hủy giao dịch)
+        let firstProcessor = false;
+        try {
+          const claim = await client.dbTransaction(`sf_hand_stats/${handId}`, (cur) => {
+            if (cur) return undefined;
+            return { roomId: Number(roomId), at: nowIso() };
           });
+          firstProcessor = Boolean(claim && claim.committed);
+        } catch (_) {
+          firstProcessor = false;
         }
-        // Giữ tối đa MAX_HISTORY_PER_ROOM bản ghi gần nhất
+        if (firstProcessor) {
+          for (const p of record.players) {
+            if (!p || !p.userId) continue;
+            const isWinner = (record.winners || []).some(
+              (w) => (w && w.userId !== undefined && String(w.userId) === String(p.userId)) || (w && w.seat === p.seat && Number(w.amountWon ?? w.amount ?? 0) > 0)
+            );
+            try {
+              await client.dbTransaction(`sf_users/${p.userId}`, (u) => {
+                if (!u || typeof u !== 'object') return undefined;
+                const st = u.stats && typeof u.stats === 'object' ? { ...u.stats } : {};
+                st.handsPlayed = (Number(st.handsPlayed) || 0) + 1;
+                st.handsWon = (Number(st.handsWon) || 0) + (isWinner ? 1 : 0);
+                st.netProfit = (Number(st.netProfit) || 0) + (Number(p.net) || 0);
+                u.stats = st;
+                return u;
+              });
+            } catch (_) {
+              // bỏ qua lỗi 1 người chơi, vẫn cập nhật những người còn lại
+            }
+          }
+        }
+
+        // Giữ tối đa MAX_HISTORY_PER_ROOM bản ghi gần nhất (xóa theo endedAt cũ nhất)
         const all = await client.dbGet(`sf_history/${roomId}`);
-        if (all) {
-          const keys = Object.keys(all);
-          if (keys.length > MAX_HISTORY_PER_ROOM) {
-            const toRemove = keys.slice(0, keys.length - MAX_HISTORY_PER_ROOM);
-            for (const k of toRemove) await client.dbRemove(`sf_history/${roomId}/${k}`);
+        if (all && typeof all === 'object') {
+          const entries = Object.keys(all).map((k) => ({ key: k, endedAt: Date.parse((all[k] && all[k].endedAt) || 0) || 0 }));
+          if (entries.length > MAX_HISTORY_PER_ROOM) {
+            entries.sort((a, b) => a.endedAt - b.endedAt);
+            const toRemove = entries.slice(0, entries.length - MAX_HISTORY_PER_ROOM);
+            for (const e of toRemove) await client.dbRemove(`sf_history/${roomId}/${e.key}`);
           }
         }
       } catch (_) {
@@ -1731,8 +2019,9 @@
             const reqSeat = payload && payload.seatIndex !== null && payload.seatIndex !== undefined ? Number(payload.seatIndex) : null;
             const room = await client.dbGet(`sf_rooms/${roomId}`);
             if (!room) return reply({ ok: false, error: 'Không tìm thấy phòng.' });
-            if (buyIn < Number(room.minBuyIn) || buyIn > Number(room.maxBuyIn)) {
-              return reply({ ok: false, error: 'Mức buy-in nằm ngoài giới hạn của bàn.' });
+            // Bỏ giới hạn min/max buy-in: chỉ cần số nguyên dương và không vượt quá số dư hiện có
+            if (!Number.isFinite(buyIn) || buyIn <= 0) {
+              return reply({ ok: false, error: 'Mức buy-in phải là số nguyên dương.' });
             }
             if (Number(user.balance) < buyIn) {
               return reply({ ok: false, error: 'Số dư không đủ để buy-in.' });
@@ -1751,6 +2040,7 @@
             seats[seatIdx] = {
               seatIndex: seatIdx,
               userId: user.id,
+              username: user.username || null,
               displayName: user.displayName,
               avatar: user.avatar || '♠',
               stack: buyIn,

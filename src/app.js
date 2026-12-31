@@ -53,7 +53,8 @@ function createApplication() {
         "script-src 'self' https://www.googletagmanager.com",
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
         "font-src 'self' https://fonts.gstatic.com data:",
-        "img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com",
+        // https:/http: = avatar người dùng dán URL ảnh; data: = avatar ảnh crop 1:1 lưu dạng data URL
+        "img-src 'self' data: https: http: https://*.google-analytics.com https://*.googletagmanager.com",
         // Firebase Analytics / Installations / Realtime Database (đọc) / (dự phòng) Firestore
         "connect-src 'self' ws: wss: https://*.googleapis.com https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com https://firebaselogging-pa.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebasedatabase.app wss://*.firebasedatabase.app https://*.firebaseapp.com",
         "object-src 'none'",
@@ -64,7 +65,8 @@ function createApplication() {
     next();
   });
 
-  app.use(express.json({ limit: '100kb' }));
+  // Giới hạn đủ cho payload cập nhật hồ sơ kèm avatar data URL (ảnh ≤ 150KB → base64 ~200KB)
+  app.use(express.json({ limit: '350kb' }));
 
   const server = http.createServer(app);
   const io = new Server(server, {
@@ -77,6 +79,8 @@ function createApplication() {
   // Đồng bộ công khai lên Firebase Realtime Database (no-op nếu chưa cấu hình)
   const realtime = createRealtimeSync();
   const roomManager = new RoomManager(io, { realtime });
+  // Cho phép route auth (PATCH /api/auth/me) đồng bộ avatar/tên mới lên ghế đang ngồi
+  app.locals.roomManager = roomManager;
   registerSocketHandlers(io, roomManager);
   if (realtime.enabled) realtime.syncAll(roomManager);
 

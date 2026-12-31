@@ -13,6 +13,61 @@ const { stmts } = require('./db');
 
 const AVATARS = ['♠', '♥', '♦', '♣', '🦊', '🐯', '🐼', '🦁', '🐸', '🐺', '🦅', '🐲', '😎', '🧠', '🎯', '⚡'];
 
+// Avatar dạng ảnh: chấp nhận URL http(s) hoặc data URL ảnh JPEG/PNG/WebP đã crop 1:1 & nén ≤ 256×256.
+// Giới hạn kích thước để không phình DB / payload (256×256 JPEG thường chỉ 10–40KB).
+const AVATAR_MAX_BYTES = 150 * 1024;
+const AVATAR_MAX_URL_LENGTH = 500;
+const AVATAR_DATA_URL_RE = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
+
+/** Kiểm tra magic bytes của ảnh để chặn data URL giả mạo (chỉ nhận đúng định dạng khai báo). */
+function matchesImageMagic(buf, mime) {
+  if (!buf || buf.length < 12) return false;
+  if (mime === 'jpeg') return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  if (mime === 'png') {
+    return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a;
+  }
+  if (mime === 'webp') {
+    return buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP';
+  }
+  return false;
+}
+
+/**
+ * Chuẩn hoá & kiểm tra avatar người dùng gửi lên.
+ * Trả về chuỗi avatar hợp lệ hoặc `null` nếu không hợp lệ.
+ */
+function validateAvatar(value) {
+  if (typeof value !== 'string') return null;
+  const v = value.trim();
+  if (!v) return null;
+  if (AVATARS.includes(v)) return v;
+  // URL ảnh http(s) — trình duyệt tải trực tiếp (CSP img-src đã cho phép https:)
+  if (v.length <= AVATAR_MAX_URL_LENGTH && /^https?:\/\/[^\s"'<>\\]+$/i.test(v)) {
+    try {
+      const parsed = new URL(v);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return v;
+    } catch (_) {
+      return null;
+    }
+    return null;
+  }
+  // Data URL ảnh (JPEG/PNG/WebP) — kiểm tra cả độ dài lẫn magic bytes
+  const m = AVATAR_DATA_URL_RE.exec(v);
+  if (m) {
+    if (v.length > Math.ceil((AVATAR_MAX_BYTES * 4) / 3) + 80) return null;
+    let buf;
+    try {
+      buf = Buffer.from(m[2], 'base64');
+    } catch (_) {
+      return null;
+    }
+    if (!buf.length || buf.length > AVATAR_MAX_BYTES) return null;
+    if (!matchesImageMagic(buf, m[1])) return null;
+    return v;
+  }
+  return null;
+}
+
 function hashPassword(password) {
   return bcrypt.hash(password, config.BCRYPT_ROUNDS);
 }
@@ -51,9 +106,13 @@ function sanitizeUser(row) {
     avatar: row.avatar || '♠',
     role: row.role,
     balance: Number(row.balance),
+    // Tên trường thống nhất với UI / bảng xếp hạng / lịch sử (totalHands, handsWon, winRate %)
     totalHands,
     handsWon,
-    winRate: totalHands > 0 ? Math.round((handsWon / totalHands) * 1000) / 10 : 0,
+    gamesPlayed: totalHands,
+    gamesWon: handsWon,
+    // Tỷ lệ thắng làm tròn thành số nguyên phần trăm: 1/3 ván → 33%
+    winRate: totalHands > 0 ? Math.round((handsWon / totalHands) * 100) : 0,
     isLocked: Boolean(row.is_locked),
     createdAt: row.created_at,
     lastSeenAt: row.last_seen_at,
@@ -121,6 +180,8 @@ function generateStrongPassword(length = 18) {
 
 module.exports = {
   AVATARS,
+  AVATAR_MAX_BYTES,
+  validateAvatar,
   hashPassword,
   verifyPassword,
   signToken,

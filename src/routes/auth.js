@@ -8,6 +8,7 @@ const { AppError } = require('../errors');
 const { cleanText, nowIso } = require('../util');
 const {
   AVATARS,
+  validateAvatar,
   hashPassword,
   verifyPassword,
   signToken,
@@ -50,7 +51,8 @@ router.post('/register', authLimiter, async (req, res, next) => {
     let email = String(req.body?.email || '').trim().toLowerCase();
     const password = req.body?.password;
     const displayName = cleanText(req.body?.displayName || username, 24) || username;
-    const avatar = AVATARS.includes(req.body?.avatar) ? req.body.avatar : '♠';
+    // Avatar: emoji có sẵn, URL ảnh http(s) hoặc data URL ảnh đã crop 1:1 & nén ≤ 256×256
+    const avatar = validateAvatar(req.body?.avatar) || '♠';
 
     if (!USERNAME_RE.test(username)) {
       throw new AppError('Tên đăng nhập gồm 3–20 ký tự chữ, số hoặc dấu gạch dưới.', 400, 'INVALID_USERNAME');
@@ -134,16 +136,32 @@ router.get('/me', requireAuth, (req, res) => {
   res.json({ user: sanitizeUser(req.user) });
 });
 
-// PATCH /api/auth/me — cập nhật tên hiển thị / avatar
+// PATCH /api/auth/me — cập nhật tên hiển thị / avatar (emoji, URL ảnh hoặc data URL ảnh 1:1 ≤ 256×256)
 router.patch('/me', requireAuth, (req, res, next) => {
   try {
     const displayName = cleanText(req.body?.displayName ?? req.user.display_name, 24);
-    const avatar = AVATARS.includes(req.body?.avatar) ? req.body.avatar : req.user.avatar;
     if (displayName.length < 2) {
       throw new AppError('Tên hiển thị phải có ít nhất 2 ký tự.', 400, 'INVALID_DISPLAY_NAME');
     }
+    let avatar = req.user.avatar || '♠';
+    if (req.body && Object.prototype.hasOwnProperty.call(req.body, 'avatar')) {
+      const nextAvatar = validateAvatar(req.body.avatar);
+      if (!nextAvatar) {
+        throw new AppError(
+          'Avatar không hợp lệ. Chỉ nhận emoji có sẵn, URL ảnh http(s) hoặc ảnh JPEG/PNG/WebP đã nén (tối đa 150KB).',
+          400,
+          'INVALID_AVATAR'
+        );
+      }
+      avatar = nextAvatar;
+    }
     db.prepare('UPDATE users SET display_name = ?, avatar = ? WHERE id = ?').run(displayName, avatar, req.user.id);
     const fresh = stmts.userById.get(req.user.id);
+    // Đồng bộ avatar/tên mới lên ghế đang ngồi (nếu có) và phát lại trạng thái phòng ngay
+    const roomManager = req.app && req.app.locals && req.app.locals.roomManager;
+    if (roomManager && typeof roomManager.syncUserProfile === 'function') {
+      roomManager.syncUserProfile(req.user.id, { displayName, avatar });
+    }
     res.json({ user: sanitizeUser(fresh) });
   } catch (err) {
     next(err);

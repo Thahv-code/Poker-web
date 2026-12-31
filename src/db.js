@@ -55,6 +55,8 @@ CREATE TABLE IF NOT EXISTS hands (
   -- Không đặt khóa ngoại tới rooms: phòng rỗng bị xóa khỏi DB nhưng lịch sử ván vẫn được giữ lại
   room_id     INTEGER NOT NULL,
   hand_number INTEGER NOT NULL,
+  -- Mã duy nhất của ván (r{roomId}-h{handNumber}-{startedAtMs}) — dùng để chống ghi trùng lịch sử / thống kê
+  hand_id     TEXT,
   room_name   TEXT    NOT NULL,
   summary     TEXT    NOT NULL,
   pot         INTEGER NOT NULL DEFAULT 0,
@@ -76,6 +78,8 @@ CREATE TABLE IF NOT EXISTS balance_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_hands_room ON hands(room_id, id DESC);
+-- Unique index cho hand_id: nhiều dòng cũ có hand_id NULL vẫn hợp lệ (SQLite cho phép nhiều NULL trong unique index)
+CREATE UNIQUE INDEX IF NOT EXISTS idx_hands_hand_id ON hands(hand_id);
 CREATE INDEX IF NOT EXISTS idx_balance_logs_target ON balance_logs(target_user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_balance_logs_created ON balance_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_users_balance ON users(balance DESC);
@@ -107,6 +111,7 @@ try {
           id          INTEGER PRIMARY KEY AUTOINCREMENT,
           room_id     INTEGER NOT NULL,
           hand_number INTEGER NOT NULL,
+          hand_id     TEXT,
           room_name   TEXT    NOT NULL,
           summary     TEXT    NOT NULL,
           pot         INTEGER NOT NULL DEFAULT 0,
@@ -131,6 +136,17 @@ try {
   }
 } catch (err) {
   console.warn('[db] Không kiểm tra được khóa ngoại bảng hands:', err.message);
+}
+
+// Nâng cấp DB cũ: thêm cột hand_id + unique index (chống ghi trùng lịch sử/thống kê theo ván)
+try {
+  const handColumns = db.prepare('PRAGMA table_info(hands)').all().map((c) => c.name);
+  if (!handColumns.includes('hand_id')) {
+    db.exec('ALTER TABLE hands ADD COLUMN hand_id TEXT');
+  }
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_hands_hand_id ON hands(hand_id)');
+} catch (err) {
+  console.warn('[db] Không kiểm tra được cột hand_id:', err.message);
 }
 
 /** Chạy một hàm trong transaction. Nếu hàm ném lỗi, mọi thay đổi được rollback. */
@@ -173,9 +189,11 @@ const stmts = {
   activeRooms: db.prepare("SELECT * FROM rooms WHERE status != 'closed' ORDER BY created_at DESC"),
   updateRoomStatus: db.prepare('UPDATE rooms SET status = ?, updated_at = ? WHERE id = ?'),
   deleteRoom: db.prepare('DELETE FROM rooms WHERE id = ?'),
+  // INSERT OR IGNORE + unique index(hand_id): nếu ván đã được ghi (hand_id trùng) thì changes = 0
+  // → caller bỏ qua cộng thống kê, tránh cộng trùng khi _handleHandEnded bị gọi lặp.
   insertHand: db.prepare(`
-    INSERT INTO hands (room_id, hand_number, room_name, summary, pot, board, started_at, ended_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT OR IGNORE INTO hands (hand_id, room_id, hand_number, room_name, summary, pot, board, started_at, ended_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `),
   addHandStats: db.prepare('UPDATE users SET total_hands = total_hands + 1, hands_won = hands_won + ? WHERE id = ?'),
   handsByUser: db.prepare(`

@@ -19,6 +19,13 @@
     history: [],
     historyLoading: false,
     animKey: '',
+    // Chống nháy bài / re-render DOM: nhớ phòng đã dựng khung + chữ ký từng phần để chỉ patch khi thực sự đổi
+    stageRoomId: null,
+    headerSig: '',
+    boardSig: '',
+    metaSig: '',
+    resultSig: '',
+    ownSig: '',
     actionSig: '',
     sideSig: '',
     raiseValue: null,
@@ -253,7 +260,7 @@
             size: 'board',
             highlight: winningSet.has(card),
             extraClass: animate ? 'board-card deal-in' : 'board-card',
-          })
+          }).replace('<div class="playing-card', `<div data-card-id="board-${i}-${card}" class="playing-card`)
         );
       } else {
         slots.push('<div class="playing-card card-board card-empty" aria-hidden="true"></div>');
@@ -273,6 +280,12 @@
     P.history = [];
     P.historyLoading = false;
     P.animKey = '';
+    P.stageRoomId = null;
+    P.headerSig = '';
+    P.boardSig = '';
+    P.metaSig = '';
+    P.resultSig = '';
+    P.ownSig = '';
     P.actionSig = '';
     P.sideSig = '';
     P.raiseValue = null;
@@ -343,19 +356,29 @@
     const header = document.getElementById('table-header');
     if (!s || !header) return;
     const fourColor = document.body.classList.contains('four-color');
-    header.innerHTML = `
-      <button type="button" class="icon-btn" data-action="leave-table" title="Rời bàn" aria-label="Rời bàn">${icon('arrowLeft', 18)}</button>
-      <div class="th-room">
-        <strong title="${esc(s.name)}">${esc(s.name)}</strong>
-        <span>Blinds ${fmt(s.smallBlind)}/${fmt(s.bigBlind)} · ${s.isPrivate ? 'Riêng tư' : 'Công khai'} · Mã #${s.id}</span>
-      </div>
-      <div class="th-spacer"></div>
-      <span class="rtdb-pill js-rtdb-pill hidden" role="status"></span>
-      <button type="button" class="icon-btn" data-action="copy-room" title="Sao chép mã phòng" aria-label="Sao chép mã phòng">${icon('copy', 16)}</button>
-      <div class="th-balance" title="Số dư chip khả dụng của bạn"><span class="chip-icon">₵</span><small>Số dư</small><span data-balance>${fmt(s.me.balance)}</span></div>
-      <button type="button" class="icon-btn ${fourColor ? 'is-active' : ''}" data-action="toggle-fourcolor" title="Bật/tắt bộ bài 4 màu" aria-label="Bộ bài 4 màu">${icon('settings', 17)}</button>
-      <button type="button" class="icon-btn side-toggle" data-action="toggle-side" title="Ẩn/hiện chat &amp; lịch sử" aria-label="Chat và lịch sử" aria-expanded="true">${icon('chat', 17)}<span class="side-unread hidden"></span></button>
-    `;
+    // Chỉ dựng lại HTML header khi đổi phòng / thông tin phòng; các tick state chỉ cập nhật số dư & nút
+    const sig = `${s.id}|${s.name}|${s.smallBlind}|${s.bigBlind}|${s.isPrivate}`;
+    if (P.headerSig !== sig || !header.querySelector('.th-room')) {
+      P.headerSig = sig;
+      header.innerHTML = `
+        <button type="button" class="icon-btn" data-action="leave-table" title="Rời bàn" aria-label="Rời bàn">${icon('arrowLeft', 18)}</button>
+        <div class="th-room">
+          <strong title="${esc(s.name)}">${esc(s.name)}</strong>
+          <span>Blinds ${fmt(s.smallBlind)}/${fmt(s.bigBlind)} · ${s.isPrivate ? 'Riêng tư' : 'Công khai'} · Mã #${s.id}</span>
+        </div>
+        <div class="th-spacer"></div>
+        <span class="rtdb-pill js-rtdb-pill hidden" role="status"></span>
+        <button type="button" class="icon-btn" data-action="copy-room" title="Sao chép mã phòng" aria-label="Sao chép mã phòng">${icon('copy', 16)}</button>
+        <div class="th-balance" title="Số dư chip khả dụng của bạn"><span class="chip-icon">₵</span><small>Số dư</small><span data-balance>${fmt(s.me.balance)}</span></div>
+        <button type="button" class="icon-btn ${fourColor ? 'is-active' : ''}" data-action="toggle-fourcolor" title="Bật/tắt bộ bài 4 màu" aria-label="Bộ bài 4 màu">${icon('settings', 17)}</button>
+        <button type="button" class="icon-btn side-toggle" data-action="toggle-side" title="Ẩn/hiện chat &amp; lịch sử" aria-label="Chat và lịch sử" aria-expanded="true">${icon('chat', 17)}<span class="side-unread hidden"></span></button>
+      `;
+    } else {
+      const balanceEl = header.querySelector('[data-balance]');
+      if (balanceEl) balanceEl.textContent = fmt(s.me.balance);
+      const fourBtn = header.querySelector('[data-action="toggle-fourcolor"]');
+      if (fourBtn) fourBtn.classList.toggle('is-active', fourColor);
+    }
     updateUnreadBadge();
     if (window.App && typeof window.App.refreshRtdbPill === 'function') window.App.refreshRtdbPill();
   }
@@ -364,10 +387,49 @@
   // Sân khấu: bàn, ghế, bài, pot, kết quả
   // ---------------------------------------------------------------------------
 
+  /** Khung bàn dựng 1 lần cho mỗi phòng — sau đó chỉ patch từng phần theo chữ ký, không ghi đè innerHTML toàn bộ. */
+  function stageSkeletonHtml() {
+    return `
+      <div class="table-arena">
+        <div class="table-fx" aria-hidden="true"><div class="fx-vignette"></div></div>
+        <div class="poker-table" aria-hidden="true">
+          <div class="table-rail"></div>
+          <div class="table-felt">
+            <div class="felt-line"></div>
+            <div class="felt-mark">POKER ARENA</div>
+          </div>
+        </div>
+        <div class="table-center">
+          <div class="table-pot"><span class="chip-icon">₵</span>Pot <strong data-pot></strong></div>
+          <div class="allin-banner hidden" aria-hidden="true">ALL-IN</div>
+          <div class="board-row" data-board aria-label="Bài chung"></div>
+          <div class="table-meta" data-meta></div>
+          <div class="table-slot" data-result></div>
+        </div>
+        <div class="table-slot" data-seats></div>
+        <div class="table-slot" data-own></div>
+      </div>`;
+  }
+
   function renderStage(force) {
     const s = P.state;
     const stage = document.getElementById('table-stage');
     if (!s || !stage) return;
+
+    let arena = stage.querySelector('.table-arena');
+    // Chỉ dựng lại khung khi mở bàn mới (force) hoặc đổi phòng; các lần sync sau giữ nguyên DOM
+    if (force || P.stageRoomId !== s.id || !arena) {
+      stage.innerHTML = stageSkeletonHtml();
+      arena = stage.querySelector('.table-arena');
+      P.stageRoomId = s.id;
+      P.boardSig = '';
+      P.metaSig = '';
+      P.resultSig = '';
+      P.ownSig = '';
+      P.animKey = '';
+      P.lastStreetKey = '';
+      P.lastFxKey = '';
+    }
 
     const hand = s.hand;
     const res = s.lastResult;
@@ -375,7 +437,8 @@
     const positions = seatPositions(s.maxSeats, anchor);
 
     const board = hand ? hand.board : res ? res.board : [];
-    const boardKey = `${s.id}:${hand ? hand.handNumber : res ? 'r' + res.handNumber : 'none'}:${board.length}:${board.join('')}`;
+    // Animation chia/lật chỉ chạy 1 lần khi đổi ván (số ván) hoặc số lá bài chung thực sự đổi
+    const boardKey = `${s.id}:${hand ? hand.handNumber : res ? res.handNumber : 'none'}:${board.length}`;
     const animateBoard = boardKey !== P.animKey;
     P.animKey = boardKey;
 
@@ -388,25 +451,37 @@
     const potValue = hand ? hand.pot : res ? res.totalPot : 0;
     const handNumber = hand ? hand.handNumber : res ? res.handNumber : null;
     const isShowdown = Boolean(!hand && res && res.street === 'showdown');
+    // ALL-IN chỉ dựa trên state ván HIỆN TẠI do server xác nhận (không giữ cờ local từ ván trước)
     const allInSeats = hand ? s.seats.filter((p) => p && p.inHand && p.allIn && !p.folded) : [];
     const bigPot = Number(potValue) >= Number(s.bigBlind || 20) * 20;
 
-    // Hiệu ứng căng thẳng: viền sáng/vignette khi all-in, showdown hoặc pot lớn
-    const arenaClasses = ['table-arena'];
-    if (isShowdown) arenaClasses.push('fx-showdown');
-    if (allInSeats.length) arenaClasses.push('fx-allin');
-    if (bigPot || allInSeats.length || isShowdown) arenaClasses.push('fx-bigpot');
+    // Hiệu ứng căng thẳng: toggle class trực tiếp trên arena (không dựng lại DOM)
+    arena.classList.toggle('fx-showdown', isShowdown);
+    arena.classList.toggle('fx-allin', allInSeats.length > 0);
+    arena.classList.toggle('fx-bigpot', bigPot || allInSeats.length > 0 || isShowdown);
+    if (!hand) arena.classList.remove('fx-street', 'fx-turn', 'fx-river');
 
-    // Kết quả ván (banner giữa bàn) — làm nổi bật người thắng + số chip
+    const potEl = arena.querySelector('[data-pot]');
+    const potText = fmt(potValue);
+    if (potEl && potEl.textContent !== potText) potEl.textContent = potText;
+    const allInBanner = arena.querySelector('.allin-banner');
+    if (allInBanner) allInBanner.classList.toggle('hidden', allInSeats.length === 0);
+
+    // Kết quả ván (banner giữa bàn) — chỉ vẽ lại khi đổi người thắng / số chip
     let resultHtml = '';
     if (!hand && res && res.winners && res.winners.length) {
       resultHtml = `<div class="result-banner ${isShowdown ? 'is-showdown' : 'is-fold'}">${res.winners
         .map(
           (w) => `<div class="result-line">${icon('trophy', 13)}<strong>${esc(w.displayName)}</strong> thắng
-            <span class="amount">${fmt(w.amount)}</span>
+            <span class="amount">${fmt(w.amount ?? w.amountWon ?? 0)}</span>
             ${w.handName ? `<span class="hand-name">· ${esc(w.handName)}</span>` : ''}</div>`
         )
         .join('')}</div>`;
+    }
+    if (resultHtml !== P.resultSig) {
+      P.resultSig = resultHtml;
+      const resultEl = arena.querySelector('[data-result]');
+      if (resultEl) resultEl.innerHTML = resultHtml;
     }
 
     let metaText;
@@ -417,45 +492,83 @@
     } else {
       metaText = 'Chưa có ván nào — mời người chơi khác vào bàn';
     }
-
-    // Ghế
-    let seatsHtml = '';
-    for (const pos of positions) {
-      const p = s.seats[pos.seatIndex];
-      const sideClass = pos.top ? 'seat--top' : 'seat--bottom';
-      const style = `left:${pos.x.toFixed(2)}%;top:${pos.y.toFixed(2)}%`;
-      if (!p) {
-        seatsHtml += `<button type="button" class="seat seat--empty ${sideClass}" style="${style}" data-action="sit-seat" data-seat="${pos.seatIndex}" title="Ngồi vào ghế ${pos.seatIndex + 1}">
-          <span class="empty-plus">+</span><span>Ngồi</span></button>`;
-        continue;
-      }
-      seatsHtml += seatHtml(p, pos, sideClass, style, s, hand, res, winningSet);
+    const metaHtml = `${metaText}<span class="dot"></span>Blinds ${fmt(s.smallBlind)}/${fmt(s.bigBlind)}`;
+    if (metaHtml !== P.metaSig) {
+      P.metaSig = metaHtml;
+      const metaEl = arena.querySelector('[data-meta]');
+      if (metaEl) metaEl.innerHTML = metaHtml;
     }
 
-    // Bài của người xem (own dock)
-    const ownHtml = ownDockHtml(s, hand, res);
+    // Bài chung: bỏ qua hoàn toàn nếu danh sách lá + highlight + trạng thái animation không đổi
+    // (nhờ vậy tick đồng hồ hay sync state không làm lá bài nháy / chạy lại deal-in)
+    const winningKey = [...winningSet].sort().join(',');
+    const boardSig = `${board.join(',')}|${winningKey}|${animateBoard ? 'a' : 's'}`;
+    if (boardSig !== P.boardSig) {
+      P.boardSig = boardSig;
+      const boardEl = arena.querySelector('[data-board]');
+      if (boardEl) boardEl.innerHTML = boardHtml(board, winningSet, animateBoard);
+    }
 
-    stage.innerHTML = `
-      <div class="${arenaClasses.join(' ')}">
-        <div class="table-fx" aria-hidden="true"><div class="fx-vignette"></div></div>
-        <div class="poker-table" aria-hidden="true">
-          <div class="table-rail"></div>
-          <div class="table-felt">
-            <div class="felt-line"></div>
-            <div class="felt-mark">POKER ARENA</div>
-          </div>
-        </div>
-        <div class="table-center">
-          <div class="table-pot"><span class="chip-icon">₵</span>Pot <strong>${fmt(potValue)}</strong></div>
-          ${allInSeats.length ? '<div class="allin-banner" aria-hidden="true">ALL-IN</div>' : ''}
-          <div class="board-row" aria-label="Bài chung">${boardHtml(board, winningSet, animateBoard)}</div>
-          <div class="table-meta">${metaText}<span class="dot"></span>Blinds ${fmt(s.smallBlind)}/${fmt(s.bigBlind)}</div>
-          ${resultHtml}
-        </div>
-        ${seatsHtml}
-        ${ownHtml}
-      </div>
-    `;
+    // Ghế: patch từng ghế theo data-seat, so sánh chữ ký từng phần (body / bài / cược / tên tay bài)
+    const seatsLayer = arena.querySelector('[data-seats]');
+    if (seatsLayer) {
+      const existing = new Map();
+      seatsLayer.querySelectorAll('.seat[data-seat]').forEach((el) => existing.set(Number(el.dataset.seat), el));
+      const seen = new Set();
+      for (const pos of positions) {
+        const p = s.seats[pos.seatIndex];
+        const sideClass = pos.top ? 'seat--top' : 'seat--bottom';
+        let el = existing.get(pos.seatIndex);
+        const kind = p ? 'player' : 'empty';
+        if (el && el.dataset.kind !== kind) {
+          el.remove();
+          el = null;
+        }
+        if (!p) {
+          const html = `<button type="button" class="seat seat--empty ${sideClass}" style="left:${pos.x.toFixed(2)}%;top:${pos.y.toFixed(2)}%" data-action="sit-seat" data-seat="${pos.seatIndex}" data-kind="empty" title="Ngồi vào ghế ${pos.seatIndex + 1}">
+            <span class="empty-plus">+</span><span>Ngồi</span></button>`;
+          if (!el) {
+            seatsLayer.insertAdjacentHTML('beforeend', html);
+            el = seatsLayer.querySelector(`.seat[data-seat="${pos.seatIndex}"]`);
+          } else if (el._pokerHtml !== html) {
+            el.outerHTML = html;
+            el = seatsLayer.querySelector(`.seat[data-seat="${pos.seatIndex}"]`);
+          }
+          if (el) {
+            el._pokerHtml = html;
+            seen.add(pos.seatIndex);
+          }
+          continue;
+        }
+        if (!el) {
+          seatsLayer.insertAdjacentHTML(
+            'beforeend',
+            `<div class="seat ${sideClass}" style="left:${pos.x.toFixed(2)}%;top:${pos.y.toFixed(2)}%" data-seat="${p.seatIndex}" data-kind="player">
+              <div class="seat-body" data-part="body"></div>
+              <div class="seat-cards hidden" data-part="cards"></div>
+              <div class="seat-bet hidden" data-part="bet"></div>
+              <div class="seat-handname hidden" data-part="handname"></div>
+            </div>`
+          );
+          el = seatsLayer.querySelector(`.seat[data-seat="${pos.seatIndex}"]`);
+        }
+        if (el) {
+          patchSeat(el, p, pos, sideClass, s, hand, res, winningSet);
+          seen.add(pos.seatIndex);
+        }
+      }
+      existing.forEach((el, idx) => {
+        if (!seen.has(idx)) el.remove();
+      });
+    }
+
+    // Bài của người xem (own dock): chỉ vẽ lại khi nội dung đổi
+    const ownHtml = ownDockHtml(s, hand, res);
+    if (ownHtml !== P.ownSig) {
+      P.ownSig = ownHtml;
+      const ownEl = arena.querySelector('[data-own]');
+      if (ownEl) ownEl.innerHTML = ownHtml;
+    }
 
     // Hiệu ứng Turn / River: viền sáng + rung nhẹ khi mở lá mới
     const streetKey = hand ? `${s.id}:${hand.handNumber}:${hand.street}` : '';
@@ -463,16 +576,13 @@
       const prevKey = P.lastStreetKey;
       P.lastStreetKey = streetKey;
       if (hand && prevKey && (hand.street === 'turn' || hand.street === 'river')) {
-        const arena = stage.querySelector('.table-arena');
-        if (arena) {
-          arena.classList.add('fx-street', `fx-${hand.street}`);
-          if (P.streetFlashTimer) clearTimeout(P.streetFlashTimer);
-          P.streetFlashTimer = setTimeout(() => {
-            P.streetFlashTimer = null;
-            const cur = stage.querySelector('.table-arena');
-            if (cur) cur.classList.remove('fx-street', 'fx-turn', 'fx-river');
-          }, 1400);
-        }
+        arena.classList.add('fx-street', `fx-${hand.street}`);
+        if (P.streetFlashTimer) clearTimeout(P.streetFlashTimer);
+        P.streetFlashTimer = setTimeout(() => {
+          P.streetFlashTimer = null;
+          const cur = stage.querySelector('.table-arena');
+          if (cur) cur.classList.remove('fx-street', 'fx-turn', 'fx-river');
+        }, 1400);
       }
     }
 
@@ -488,41 +598,8 @@
     updateTurnRing();
   }
 
-  function seatHtml(p, pos, sideClass, style, s, hand, res, winningSet) {
-    const isTurn = Boolean(hand && hand.currentTurnSeat === p.seatIndex);
-    const isMe = Boolean(p.isViewer);
-    const activeHand = Boolean(hand);
-    const rp = !hand && res ? (res.players || []).find((x) => x.seat === p.seatIndex) : null;
-    const folded = activeHand ? Boolean(p.folded) : Boolean(rp && rp.folded);
-    const winner = !hand && res && (res.winners || []).some((w) => w.seat === p.seatIndex);
-    const classes = ['seat', sideClass];
-    if (isTurn) classes.push('is-turn');
-    if (isMe) classes.push('is-me');
-    if (folded) classes.push('is-folded');
-    if (winner) classes.push('is-winner');
-    if (p.disconnected) classes.push('is-disconnected');
-
-    // Bài trên ghế: chỉ hiện bài đã lật / của chính mình (bài của mình hiển thị ở own dock)
-    let cardsHtml = '';
-    const revealedCards = Array.isArray(p.holeCards) && p.holeCards.length === 2;
-    if (!isMe) {
-      if (revealedCards) {
-        const bestSet = new Set((p.bestCards && p.bestCards.length ? p.bestCards : rp ? rp.bestCards : []) || []);
-        const reveal = !hand ? ' is-reveal' : '';
-        cardsHtml = `<div class="seat-cards is-revealed${reveal}">${p.holeCards
-          .map((c, ci) => Cards.cardHtml(c, { size: 'mini', highlight: !hand && bestSet.has(c) || (!hand && winner) }).replace('class="playing-card', `style="--ci:${ci}" class="playing-card`))
-          .join('')}</div>`;
-      } else if (activeHand && p.hasCards && !folded) {
-        cardsHtml = `<div class="seat-cards">${Cards.cardHtml('', { size: 'mini', faceDown: true })}${Cards.cardHtml('', {
-          size: 'mini',
-          faceDown: true,
-        })}</div>`;
-      }
-    }
-
-    // Bet
-    const betHtml = activeHand && p.bet > 0 ? `<div class="seat-bet"><span class="chip-icon">₵</span>${fmt(p.bet)}</div>` : '';
-
+  /** Nội dung phần thân ghế (avatar 1:1, tên, chip, huy hiệu vị trí, nhãn trạng thái). */
+  function seatBodyHtml(p, hand, isMe, isTurn, folded) {
     // Huy hiệu vị trí Dealer / SB / BB
     let posBadges = '';
     if (hand) {
@@ -531,11 +608,12 @@
       if (hand.bbSeat === p.seatIndex) posBadges += '<span class="pos-badge pos-bb" title="Big Blind">BB</span>';
     }
 
-    // Chip trạng thái
+    const activeHand = Boolean(hand);
     const states = [];
     // Nhãn AFK khi người chơi đã hết giờ (không phản hồi) trong ván
     if (p.afk) states.push('<span class="state-chip afk" title="Không phản hồi khi hết giờ">AFK</span>');
     if (activeHand) {
+      // Badge Tất tay / Đã úp chỉ hiển thị khi state ván hiện tại xác nhận (không dùng cờ cũ)
       if (p.allIn) states.push('<span class="state-chip allin">Tất tay</span>');
       else if (folded) states.push('<span class="state-chip folded">Đã úp</span>');
       if (p.disconnected) states.push('<span class="state-chip offline">Mất kết nối</span>');
@@ -552,22 +630,107 @@
       if (p.leaveAfterHand) states.push('<span class="state-chip leaving">Rời sau ván</span>');
     }
 
-    const handName = !hand && p.revealed && (p.handName || (rp && rp.handName)) ? `<div class="seat-handname">${esc(p.handName || rp.handName)}</div>` : '';
+    return `<div class="seat-avatar-wrap"><div class="seat-avatar">${UI.avatarHtml(p.avatar || '♠')}</div></div>
+      <div class="seat-meta">
+        <div class="seat-name" title="${esc(p.displayName)}">${esc(p.displayName)}${isMe ? '<span class="you-tag">Bạn</span>' : ''}</div>
+        <div class="seat-stack"><span class="chip-icon">₵</span>${UI.compactChips(p.stack)}</div>
+        <div class="seat-status">${posBadges}${states.join('')}</div>
+      </div>`;
+  }
 
-    const allInNow = Boolean(activeHand && p.allIn && !p.folded);
-    return `<div class="${classes.join(' ')}${allInNow ? ' is-allin' : ''}" style="${style}" data-seat="${p.seatIndex}">
-      <div class="seat-body">
-        <div class="seat-avatar-wrap"><div class="seat-avatar">${esc(p.avatar || '♠')}</div></div>
-        <div class="seat-meta">
-          <div class="seat-name" title="${esc(p.displayName)}">${esc(p.displayName)}${isMe ? '<span class="you-tag">Bạn</span>' : ''}</div>
-          <div class="seat-stack"><span class="chip-icon">₵</span>${UI.compactChips(p.stack)}</div>
-          <div class="seat-status">${posBadges}${states.join('')}</div>
-        </div>
-      </div>
-      ${cardsHtml}
-      ${betHtml}
-      ${handName}
-    </div>`;
+  /** Bài trên ghế: chỉ hiện bài đã lật / của chính mình (bài của mình hiển thị ở own dock). */
+  function seatCardsInfo(p, hand, rp, folded, winner, isMe) {
+    const activeHand = Boolean(hand);
+    if (isMe) return { visible: false, className: 'seat-cards', html: '' };
+    const revealedCards = Array.isArray(p.holeCards) && p.holeCards.length === 2;
+    if (revealedCards) {
+      const bestSet = new Set((p.bestCards && p.bestCards.length ? p.bestCards : rp ? rp.bestCards : []) || []);
+      const reveal = !hand ? ' is-reveal' : '';
+      const html = p.holeCards
+        .map((c, ci) =>
+          Cards.cardHtml(c, { size: 'mini', highlight: (!hand && bestSet.has(c)) || (!hand && winner) }).replace(
+            '<div class="playing-card',
+            `<div data-card-id="seat-${p.seatIndex}-${ci}-${c}" style="--ci:${ci}" class="playing-card`
+          )
+        )
+        .join('');
+      return { visible: true, className: `seat-cards is-revealed${reveal}`, html };
+    }
+    if (activeHand && p.hasCards && !folded) {
+      const back = (idx) =>
+        Cards.cardHtml('', { size: 'mini', faceDown: true }).replace(
+          '<div class="playing-card',
+          `<div data-card-id="seat-${p.seatIndex}-back-${idx}" class="playing-card`
+        );
+      return { visible: true, className: 'seat-cards', html: `${back(0)}${back(1)}` };
+    }
+    return { visible: false, className: 'seat-cards', html: '' };
+  }
+
+  /**
+   * Patch 1 ghế đã tồn tại: chỉ ghi lại phần nào có chữ ký thay đổi.
+   * Nhờ vậy đồng hồ đếm ngược / sync state không tạo lại lá bài hay chạy lại animation.
+   */
+  function patchSeat(el, p, pos, sideClass, s, hand, res, winningSet) {
+    const isTurn = Boolean(hand && hand.currentTurnSeat === p.seatIndex);
+    const isMe = Boolean(p.isViewer);
+    const activeHand = Boolean(hand);
+    const rp = !hand && res ? (res.players || []).find((x) => x.seat === p.seatIndex) : null;
+    const folded = activeHand ? Boolean(p.folded) : Boolean(rp && rp.folded);
+    const winner = Boolean(!hand && res && (res.winners || []).some((w) => w.seat === p.seatIndex));
+
+    const classes = ['seat', sideClass];
+    if (isTurn) classes.push('is-turn');
+    if (isMe) classes.push('is-me');
+    if (folded) classes.push('is-folded');
+    if (winner) classes.push('is-winner');
+    if (p.disconnected) classes.push('is-disconnected');
+    // Class is-allin chỉ khi ván hiện tại xác nhận người chơi all-in
+    if (activeHand && p.allIn && !p.folded) classes.push('is-allin');
+    if (el.className !== classes.join(' ')) el.className = classes.join(' ');
+    el.style.left = `${pos.x.toFixed(2)}%`;
+    el.style.top = `${pos.y.toFixed(2)}%`;
+
+    const bodyEl = el.querySelector('[data-part="body"]');
+    const bodyHtml = seatBodyHtml(p, hand, isMe, isTurn, folded);
+    if (bodyEl && bodyEl._pokerHtml !== bodyHtml) {
+      bodyEl._pokerHtml = bodyHtml;
+      bodyEl.innerHTML = bodyHtml;
+    }
+
+    const cardsEl = el.querySelector('[data-part="cards"]');
+    if (cardsEl) {
+      const info = seatCardsInfo(p, hand, rp, folded, winner, isMe);
+      const cardsClass = `${info.className}${info.visible ? '' : ' hidden'}`;
+      if (cardsEl.className !== cardsClass) cardsEl.className = cardsClass;
+      if (cardsEl._pokerHtml !== info.html) {
+        cardsEl._pokerHtml = info.html;
+        cardsEl.innerHTML = info.html;
+      }
+    }
+
+    const betEl = el.querySelector('[data-part="bet"]');
+    if (betEl) {
+      const betHtml = activeHand && p.bet > 0 ? `<span class="chip-icon">₵</span>${fmt(p.bet)}` : '';
+      const betClass = `seat-bet${betHtml ? '' : ' hidden'}`;
+      if (betEl.className !== betClass) betEl.className = betClass;
+      if (betEl._pokerHtml !== betHtml) {
+        betEl._pokerHtml = betHtml;
+        betEl.innerHTML = betHtml;
+      }
+    }
+
+    const handNameEl = el.querySelector('[data-part="handname"]');
+    if (handNameEl) {
+      const handNameText = !hand && p.revealed && (p.handName || (rp && rp.handName)) ? p.handName || rp.handName : '';
+      const handNameHtml = handNameText ? esc(handNameText) : '';
+      const handNameClass = `seat-handname${handNameHtml ? '' : ' hidden'}`;
+      if (handNameEl.className !== handNameClass) handNameEl.className = handNameClass;
+      if (handNameEl._pokerHtml !== handNameHtml) {
+        handNameEl._pokerHtml = handNameHtml;
+        handNameEl.innerHTML = handNameHtml;
+      }
+    }
   }
 
   function ownDockHtml(s, hand, res) {
@@ -594,7 +757,12 @@
 
     const cardsHtml = cards.length
       ? `<div class="own-cards">${cards
-          .map((c) => Cards.cardHtml(c, { size: 'dock', highlight: bestSet.has(c) }))
+          .map((c, i) =>
+            Cards.cardHtml(c, { size: 'dock', highlight: bestSet.has(c) }).replace(
+              '<div class="playing-card',
+              `<div data-card-id="own-${i}-${c}" class="playing-card`
+            )
+          )
           .join('')}</div>`
       : '';
 
@@ -701,7 +869,7 @@
       bar.innerHTML = `
         <div class="ab-info">
           <div class="ab-turn"><span class="turn-dot"></span>Bạn đang xem bàn</div>
-          <div class="ab-hint">Buy-in ${fmt(s.minBuyIn)} – ${fmt(s.maxBuyIn)} chip · ${s.maxSeats} ghế</div>
+          <div class="ab-hint">Blinds ${fmt(s.smallBlind)}/${fmt(s.bigBlind)} · ${s.maxSeats} ghế · Buy-in tự chọn theo số dư</div>
         </div>
         <div class="ab-waiting">
           <span>Chọn ghế trống trên bàn hoặc bấm “Ngồi chơi” để tham gia.</span>
@@ -989,7 +1157,7 @@
           return `<div class="chat-msg is-system">${esc(m.text)}</div>`;
         }
         return `<div class="chat-msg">
-          <span class="avatar">${esc(m.avatar || '♠')}</span>
+          <span class="avatar">${UI.avatarHtml(m.avatar || '♠')}</span>
           <div class="chat-msg-body">
             <div class="chat-msg-head"><strong>${esc(m.displayName || 'Người chơi')}</strong><time>${esc(chatTime(m.at))}</time></div>
             <div class="chat-msg-text">${esc(m.text)}</div>
@@ -1008,9 +1176,9 @@
     }
     return P.history
       .map((h) => {
-        const winners = (h.summary && h.summary.winners) || [];
+        const winners = (h.summary && h.summary.winners) || h.winners || [];
         const winnerText = winners
-          .map((w) => `<strong>${esc(w.displayName)}</strong>${w.handName ? ` (${esc(w.handName)})` : ''} +${fmt(w.amount)}`)
+          .map((w) => `<strong>${esc(w.displayName || w.username || 'Người chơi')}</strong>${w.handName ? ` (${esc(w.handName)})` : ''} +${fmt(w.amount ?? w.amountWon ?? 0)}`)
           .join(', ');
         const net = h.me ? Number(h.me.net) : 0;
         const netClass = net > 0 ? 'num-green' : net < 0 ? 'num-red' : 'num-muted';

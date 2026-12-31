@@ -800,6 +800,291 @@ test('admin khóa / mở khóa, reset mật khẩu và vô hiệu hóa phiên c�
   assert.ok(rooms.data.rooms.length >= 2);
 });
 
+test('đợt 2: buy-in tự chọn, reset ALL-IN ván mới, lịch sử/thống kê không trùng và avatar đồng bộ', async () => {
+  const reg = async (username) => {
+    const r = await api('POST', '/api/auth/register', {
+      username,
+      password: 'T2Pass#123',
+      displayName: username.toUpperCase(),
+    });
+    assert.equal(r.status, 201);
+    return { token: r.data.token, user: r.data.user };
+  };
+  const A = await reg('t2a');
+  const B = await reg('t2b');
+  const C = await reg('t2c');
+  assert.equal(A.user.balance, 10000);
+
+  const created = await api('POST', '/api/rooms', { name: 'Bàn Đợt 2', maxSeats: 3 }, A.token);
+  assert.equal(created.status, 201);
+  const r2 = created.data.room;
+  assert.equal(r2.smallBlind, 10);
+  assert.equal(r2.bigBlind, 20);
+  assert.equal(r2.maxSeats, 3);
+
+  const sa = await connectSocket(A.token);
+  const sb = await connectSocket(B.token);
+  const sc = await connectSocket(C.token);
+  try {
+    for (const [sock] of [[sa], [sb], [sc]]) {
+      const sub = await emitAck(sock, 'room:subscribe', { roomId: r2.id });
+      assert.equal(sub.ok, true);
+    }
+
+    // ---- Bỏ giới hạn buy-in: chỉ cần số nguyên dương và ≤ số dư hiện có ----
+    assert.equal((await emitAck(sa, 'room:sit', { roomId: r2.id, buyIn: 0 })).ok, false);
+    assert.equal((await emitAck(sa, 'room:sit', { roomId: r2.id, buyIn: -5 })).ok, false);
+    const over = await emitAck(sa, 'room:sit', { roomId: r2.id, buyIn: 10001 });
+    assert.equal(over.ok, false);
+    assert.equal(over.code, 'INSUFFICIENT_BALANCE');
+
+    // 5 chip (nhỏ hơn mức tối thiểu cũ 1.000) vẫn ngồi được
+    const tiny = await emitAck(sa, 'room:sit', { roomId: r2.id, buyIn: 5, seatIndex: 0 });
+    assert.equal(tiny.ok, true);
+    await waitForState(sa, (s) => s.seats[0] && s.seats[0].stack === 5, 2000, 'tiny sit');
+    let meA = await api('GET', '/api/auth/me', undefined, A.token);
+    assert.equal(meA.data.user.balance, 9995);
+    assert.equal((await emitAck(sa, 'room:stand', { roomId: r2.id })).ok, true);
+    await waitForState(sa, (s) => s.seats.every((p) => !p), 2000, 'stand tiny');
+    meA = await api('GET', '/api/auth/me', undefined, A.token);
+    assert.equal(meA.data.user.balance, 10000);
+
+    // Buy-in toàn bộ số dư hiện có
+    const allBal = await emitAck(sa, 'room:sit', { roomId: r2.id, buyIn: 10000, seatIndex: 0 });
+    assert.equal(allBal.ok, true);
+    meA = await api('GET', '/api/auth/me', undefined, A.token);
+    assert.equal(meA.data.user.balance, 0);
+    assert.equal((await emitAck(sa, 'room:stand', { roomId: r2.id })).ok, true);
+    await waitForState(sa, (s) => s.seats.every((p) => !p), 2000, 'stand all');
+    meA = await api('GET', '/api/auth/me', undefined, A.token);
+    assert.equal(meA.data.user.balance, 10000);
+
+    // ---- Vào bàn thật: A 3.000, B 3.000, C 100 (C sẽ all-in) ----
+    assert.equal((await emitAck(sa, 'room:sit', { roomId: r2.id, buyIn: 3000, seatIndex: 0 })).ok, true);
+    assert.equal((await emitAck(sb, 'room:sit', { roomId: r2.id, buyIn: 3000, seatIndex: 1 })).ok, true);
+    assert.equal((await emitAck(sc, 'room:sit', { roomId: r2.id, buyIn: 100, seatIndex: 2 })).ok, true);
+
+    const h1 = await waitForState(sa, (s) => s.hand && s.hand.handNumber === 1, 4000, 'hand 1 start');
+    assert.equal(h1.hand.currentTurnSeat, 0);
+    assert.equal((await emitAck(sa, 'game:action', { roomId: r2.id, action: 'raise', amount: 100 })).ok, true);
+    assert.equal((await emitAck(sb, 'game:action', { roomId: r2.id, action: 'call' })).ok, true);
+    assert.equal((await emitAck(sc, 'game:action', { roomId: r2.id, action: 'allin' })).ok, true);
+    await waitForState(sa, (s) => s.hand && s.hand.street === 'flop', 3000, 'flop');
+
+    // Check hết flop/turn/river: B (trái dealer) rồi A
+    for (const sock of [sb, sa, sb, sa, sb, sa]) {
+      const chk = await emitAck(sock, 'game:action', { roomId: r2.id, action: 'check' });
+      assert.equal(chk.ok, true, 'check hợp lệ');
+    }
+    const end1 = await waitForState(sa, (s) => s.lastResult && s.lastResult.handNumber === 1 && !s.hand, 4000, 'hand 1 end');
+    const lr1 = end1.lastResult;
+    assert.equal(lr1.street, 'showdown');
+    assert.ok(lr1.handId && lr1.handId.startsWith(`r${r2.id}-h1-`));
+    assert.ok(lr1.winners.length >= 1);
+    for (const w of lr1.winners) {
+      assert.ok(w.uid && w.userId && w.username && w.displayName, 'winner đủ uid/userId/username/displayName');
+      assert.equal(typeof w.amountWon, 'number');
+      assert.ok(w.amountWon > 0);
+      assert.equal(w.amount, w.amountWon);
+    }
+    assert.equal(lr1.winners.reduce((sum, w) => sum + w.amountWon, 0), lr1.totalPot);
+
+    // Cờ all-in/cược đã được dọn ngay khi kết thúc ván
+    for (const seat of end1.seats.filter(Boolean)) {
+      assert.equal(seat.allIn, false);
+      assert.equal(seat.inHand, false);
+      assert.equal(seat.bet, 0);
+      assert.equal(seat.committed, 0);
+    }
+
+    // Ván 2 tự bắt đầu — không ai bị kẹt ALL-IN / cược cũ / nhãn cũ từ ván 1
+    const h2 = await waitForState(sa, (s) => s.hand && s.hand.handNumber === 2, 5000, 'hand 2 start');
+    for (const seat of h2.seats.filter(Boolean)) {
+      assert.equal(seat.allIn, false);
+      assert.equal(seat.folded, false);
+      // Chỉ được phép có nhãn blind của ván mới (SB/BB) hoặc null — không sót 'allin'/'call'/'raise' cũ
+      assert.ok(seat.lastAction === null || seat.lastAction === 'SB' || seat.lastAction === 'BB', `lastAction=${seat.lastAction}`);
+    }
+    assert.equal(h2.hand.pot, 30);
+    assert.ok(h2.hand.currentTurnSeat !== null);
+
+    // ---- Lịch sử ván 1: đủ handId, thời gian, board, pot, winners ----
+    const hist = await api('GET', `/api/history?roomId=${r2.id}`, undefined, A.token);
+    assert.equal(hist.status, 200);
+    assert.equal(hist.data.hands.length, 1);
+    const hh = hist.data.hands[0];
+    assert.equal(hh.handId, lr1.handId);
+    assert.equal(hh.roomName, 'Bàn Đợt 2');
+    assert.equal(hh.pot, lr1.totalPot);
+    assert.deepEqual(hh.board, lr1.board);
+    assert.ok(hh.startedAt && hh.endedAt);
+    assert.ok(hh.summary.winners.length >= 1);
+    for (const w of hh.summary.winners) {
+      assert.ok(w.uid && w.username && w.displayName);
+      assert.equal(typeof w.amountWon, 'number');
+    }
+    assert.ok(hh.me && typeof hh.me.net === 'number');
+
+    // ---- Thống kê: gamesPlayed/gamesWon + alias totalHands/handsWon + winRate số nguyên ----
+    const winnerIds = new Set(lr1.winners.map((w) => String(w.userId)));
+    for (const P of [A, B, C]) {
+      const st = await api('GET', '/api/auth/me', undefined, P.token);
+      assert.equal(st.data.user.totalHands, 1);
+      assert.equal(st.data.user.gamesPlayed, 1);
+      assert.equal(st.data.user.gamesWon, st.data.user.handsWon);
+      assert.equal(st.data.user.handsWon, winnerIds.has(String(P.user.id)) ? 1 : 0);
+      assert.equal(st.data.user.winRate, winnerIds.has(String(P.user.id)) ? 100 : 0);
+    }
+
+    // Chèn trùng handId bị unique index bỏ qua (changes = 0) → không cộng thống kê lần 2
+    const { stmts } = require('../src/db');
+    const dupInfo = stmts.insertHand.run(
+      lr1.handId,
+      r2.id,
+      1,
+      'Bàn Đợt 2',
+      JSON.stringify(lr1),
+      lr1.totalPot,
+      JSON.stringify(lr1.board),
+      lr1.startedAt,
+      lr1.endedAt
+    );
+    assert.equal(Number(dupInfo.changes), 0);
+    const stAgain = await api('GET', '/api/auth/me', undefined, A.token);
+    assert.equal(stAgain.data.user.totalHands, 1);
+
+    // ---- Avatar: validate + đồng bộ sang ghế đang ngồi + sảnh ----
+    const badUrl = await api('PATCH', '/api/auth/me', { displayName: 'T2A', avatar: 'javascript:alert(1)' }, A.token);
+    assert.equal(badUrl.status, 400);
+    assert.equal(badUrl.data.code, 'INVALID_AVATAR');
+    const fakePng = `data:image/png;base64,${Buffer.from('hello world, not a png').toString('base64')}`;
+    const badMagic = await api('PATCH', '/api/auth/me', { displayName: 'T2A', avatar: fakePng }, A.token);
+    assert.equal(badMagic.status, 400);
+    assert.equal(badMagic.data.code, 'INVALID_AVATAR');
+    const tooBig = `data:image/jpeg;base64,${Buffer.alloc(160 * 1024, 1).toString('base64')}`;
+    const bigRes = await api('PATCH', '/api/auth/me', { displayName: 'T2A', avatar: tooBig }, A.token);
+    assert.equal(bigRes.status, 400);
+    assert.equal(bigRes.data.code, 'INVALID_AVATAR');
+
+    // URL ảnh hợp lệ → cập nhật DB + ghế + sảnh
+    const urlAvatar = 'https://example.com/avatar-a.png';
+    const patchUrl = await api('PATCH', '/api/auth/me', { displayName: 'T2A Mới', avatar: urlAvatar }, A.token);
+    assert.equal(patchUrl.status, 200);
+    assert.equal(patchUrl.data.user.avatar, urlAvatar);
+    assert.equal(patchUrl.data.user.displayName, 'T2A Mới');
+    const synced = await waitForState(
+      sb,
+      (s) => {
+        const seat = s.seats.find((p) => p && p.userId === A.user.id);
+        return seat && seat.avatar === urlAvatar && seat.displayName === 'T2A Mới' ? s : null;
+      },
+      3000,
+      'avatar sync to seat'
+    );
+    assert.ok(synced);
+    const lobby = await api('GET', '/api/rooms', undefined, B.token);
+    const lobbyRoom = lobby.data.rooms.find((r) => r.id === r2.id);
+    assert.ok(lobbyRoom && lobbyRoom.seatedAvatars.includes(urlAvatar));
+
+    // Data URL JPEG hợp lệ (có magic bytes) → lưu và đồng bộ
+    const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0]);
+    const dataAvatar = `data:image/jpeg;base64,${jpegBytes.toString('base64')}`;
+    const patchData = await api('PATCH', '/api/auth/me', { displayName: 'T2A Mới', avatar: dataAvatar }, A.token);
+    assert.equal(patchData.status, 200);
+    assert.equal(patchData.data.user.avatar, dataAvatar);
+    await waitForState(
+      sb,
+      (s) => {
+        const seat = s.seats.find((p) => p && p.userId === A.user.id);
+        return seat && seat.avatar === dataAvatar ? s : null;
+      },
+      3000,
+      'data avatar sync to seat'
+    );
+    // PATCH không gửi avatar → giữ nguyên avatar cũ
+    const keep = await api('PATCH', '/api/auth/me', { displayName: 'T2A Mới 2' }, A.token);
+    assert.equal(keep.status, 200);
+    assert.equal(keep.data.user.avatar, dataAvatar);
+    assert.equal(keep.data.user.displayName, 'T2A Mới 2');
+  } finally {
+    sa.disconnect();
+    sb.disconnect();
+    sc.disconnect();
+  }
+});
+
+test('đợt 2: thắng do fold vẫn ghi winners; winRate làm tròn đúng và khớp Bảng xếp hạng', async () => {
+  const reg = async (username) => {
+    const r = await api('POST', '/api/auth/register', {
+      username,
+      password: 'T2Pass#123',
+      displayName: username.toUpperCase(),
+    });
+    assert.equal(r.status, 201);
+    return { token: r.data.token, user: r.data.user };
+  };
+  const D = await reg('t2d');
+  const E = await reg('t2e');
+  const created = await api('POST', '/api/rooms', { name: 'Bàn Fold', maxSeats: 2 }, D.token);
+  const r3 = created.data.room;
+  const sd = await connectSocket(D.token);
+  const se = await connectSocket(E.token);
+  try {
+    assert.equal((await emitAck(sd, 'room:subscribe', { roomId: r3.id })).ok, true);
+    assert.equal((await emitAck(se, 'room:subscribe', { roomId: r3.id })).ok, true);
+    assert.equal((await emitAck(sd, 'room:sit', { roomId: r3.id, buyIn: 1000, seatIndex: 0 })).ok, true);
+    assert.equal((await emitAck(se, 'room:sit', { roomId: r3.id, buyIn: 1000, seatIndex: 1 })).ok, true);
+
+    // Ván 1: D (dealer/SB) fold → E thắng do fold
+    await waitForState(sd, (s) => s.hand && s.hand.handNumber === 1, 4000, 'fold hand 1');
+    assert.equal((await emitAck(sd, 'game:action', { roomId: r3.id, action: 'fold' })).ok, true);
+    const end1 = await waitForState(sd, (s) => s.lastResult && s.lastResult.handNumber === 1 && !s.hand, 4000, 'fold end 1');
+    assert.equal(end1.lastResult.street, 'fold');
+    assert.equal(end1.lastResult.winners.length, 1);
+    assert.equal(end1.lastResult.winners[0].uid, E.user.id);
+    assert.equal(end1.lastResult.winners[0].username, 't2e');
+    assert.equal(end1.lastResult.winners[0].amountWon, 30);
+    assert.equal(end1.lastResult.winners[0].handName, null);
+
+    const histE = await api('GET', `/api/history?roomId=${r3.id}`, undefined, E.token);
+    assert.equal(histE.data.hands.length, 1);
+    assert.equal(histE.data.hands[0].summary.winners[0].displayName, 'T2E');
+    assert.equal(histE.data.hands[0].summary.winners[0].amountWon, 30);
+    assert.equal(histE.data.hands[0].me.net, 10);
+    const histD = await api('GET', `/api/history?roomId=${r3.id}`, undefined, D.token);
+    assert.equal(histD.data.hands[0].me.net, -10);
+
+    // Ván 2: dealer xoay sang seat 1 (E đi trước) → E fold, D thắng
+    await waitForState(sd, (s) => s.hand && s.hand.handNumber === 2, 5000, 'fold hand 2');
+    assert.equal((await emitAck(se, 'game:action', { roomId: r3.id, action: 'fold' })).ok, true);
+    const end2 = await waitForState(sd, (s) => s.lastResult && s.lastResult.handNumber === 2 && !s.hand, 4000, 'fold end 2');
+    assert.equal(end2.lastResult.winners[0].uid, D.user.id);
+    assert.equal(end2.lastResult.winners[0].amountWon, 30);
+
+    // Mỗi người 2 ván, 1 thắng → winRate = 50 (số nguyên)
+    for (const P of [D, E]) {
+      const st = await api('GET', '/api/auth/me', undefined, P.token);
+      assert.equal(st.data.user.totalHands, 2);
+      assert.equal(st.data.user.gamesPlayed, 2);
+      assert.equal(st.data.user.handsWon, 1);
+      assert.equal(st.data.user.gamesWon, 1);
+      assert.equal(st.data.user.winRate, 50);
+    }
+    const lb = await api('GET', '/api/leaderboard', undefined, D.token);
+    for (const P of [D, E]) {
+      const row = lb.data.players.find((p) => p.id === P.user.id);
+      assert.ok(row);
+      assert.equal(row.totalHands, 2);
+      assert.equal(row.handsWon, 1);
+      assert.equal(row.winRate, 50);
+      assert.equal(typeof row.winRate, 'number');
+    }
+  } finally {
+    sd.disconnect();
+    se.disconnect();
+  }
+});
+
 test('cấu hình công khai /api/config và CORS cho GitHub Pages', async () => {
   // /api/config không cần đăng nhập, không lộ bí mật
   const cfg = await api('GET', '/api/config');

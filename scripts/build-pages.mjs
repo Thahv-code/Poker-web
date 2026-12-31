@@ -69,7 +69,8 @@ function buildCspMeta(backendUrl) {
     "script-src 'self' https://www.googletagmanager.com https://*.firebasedatabase.app https://*.firebaseio.com",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
-    "img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com",
+    // https:/http: = avatar dán URL ảnh; data: = avatar ảnh crop 1:1 lưu dạng data URL
+    "img-src 'self' data: https: http: https://*.google-analytics.com https://*.googletagmanager.com",
     `connect-src ${connect.join(' ')}`,
     "object-src 'none'",
     "base-uri 'self'",

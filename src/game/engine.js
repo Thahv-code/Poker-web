@@ -59,7 +59,7 @@ class PokerEngine {
   /**
    * Thêm người chơi vào ghế. `stack` phải là số chip đã bị trừ khỏi số dư (buy-in).
    */
-  addPlayer({ userId, displayName, avatar = '♠', stack, seatIndex = null, isBot = false }) {
+  addPlayer({ userId, username = null, displayName, avatar = '♠', stack, seatIndex = null, isBot = false }) {
     if (this.findSeatOfUser(userId) !== -1) {
       throw new GameError('Bạn đã ngồi ở bàn này rồi.', 'ALREADY_SEATED');
     }
@@ -80,6 +80,7 @@ class PokerEngine {
     this.seats[target] = {
       seatIndex: target,
       userId,
+      username: username || null,
       displayName,
       avatar,
       isBot: Boolean(isBot),
@@ -722,10 +723,15 @@ class PokerEngine {
       .map((p) => ({
         seat: p.seatIndex,
         userId: p.userId,
+        // `uid` là alias thống nhất với lịch sử ván; `userId` giữ cho state/socket hiện tại
+        uid: p.userId,
+        username: p.username || null,
         displayName: p.displayName,
         avatar: p.avatar,
         isBot: Boolean(p.isBot),
+        // `amount` giữ tương thích UI cũ, `amountWon` là tên chuẩn thống nhất với lịch sử/serverless
         amount: p.won,
+        amountWon: p.won,
         net: p.net,
         handName: p.handName || null,
         bestCards: p.bestCards ? p.bestCards.slice() : [],
@@ -740,6 +746,7 @@ class PokerEngine {
       .map((p) => ({
         seat: p.seatIndex,
         userId: p.userId,
+        username: p.username || null,
         displayName: p.displayName,
         avatar: p.avatar,
         isBot: Boolean(p.isBot),
@@ -757,6 +764,8 @@ class PokerEngine {
 
     const result = {
       handNumber: hand.number,
+      // Mã ván duy nhất (room sẽ ghép thêm roomId ở _handleHandEnded để lưu DB chống trùng)
+      handKey: `${hand.number}-${Date.parse(hand.startedAt) || Date.now()}`,
       board: hand.board.slice(),
       street: showdown ? 'showdown' : 'fold',
       totalPot,
@@ -767,7 +776,9 @@ class PokerEngine {
       endedAt: new Date().toISOString(),
     };
 
-    // 5) Dọn trạng thái ván: giữ lại lá bài đã lật + tên tay bài để hiển thị tới ván sau
+    // 5) Dọn cờ ván hiện tại: reset inHand/allIn/bet/committed/acted ngay khi kết thúc
+    //    (giữ folded/revealed/handName tới ván sau để UI hiển thị kết quả; _resetForNewHand
+    //    sẽ reset TOÀN BỘ cờ khi bắt đầu ván mới → không bao giờ kẹt ALL-IN sang ván kế tiếp).
     for (const p of inHandPlayers) {
       p.inHand = false;
       p.allIn = false;

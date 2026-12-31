@@ -920,6 +920,17 @@
 .seat-dot.filled {
   background: radial-gradient(circle at 30% 25%, #2a6b55, #123a2d 70%);
   border-color: rgba(232, 184, 92, 0.35);
+  overflow: hidden;
+  aspect-ratio: 1 / 1;
+}
+
+.seat-dot .avatar-img {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  border-radius: 50%;
+  display: block;
 }
 
 .seat-dot.empty {
@@ -1181,6 +1192,61 @@
   border-color: var(--gold);
   background: var(--gold-soft);
   box-shadow: 0 0 0 3px rgba(232, 184, 92, 0.15);
+}
+
+.avatar-option .avatar-img {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  border-radius: 50%;
+}
+
+/* Khung xem trước avatar: luôn vuông 1:1, ảnh crop giữa */
+.avatar-preview {
+  overflow: hidden;
+  aspect-ratio: 1 / 1;
+  padding: 0;
+}
+
+.avatar-preview .avatar-img {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  object-position: center;
+  border-radius: 50%;
+  display: block;
+}
+
+.avatar-upload-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.avatar-upload-btn {
+  cursor: pointer;
+  margin: 0;
+}
+
+.avatar-url-input {
+  flex: 1 1 180px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.avatar-hint {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
 }
 
 .profile-head {

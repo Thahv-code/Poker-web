@@ -54,14 +54,11 @@ function validateRoomInput(data = {}) {
     throw new AppError('Số ghế phải từ 2 đến 9.', 400, 'INVALID_SEATS');
   }
 
-  const defaultMinBuyIn = Math.max(defaults.minBuyIn, bigBlind * 50);
-  const defaultMaxBuyIn = Math.max(defaults.maxBuyIn, bigBlind * 200);
-  const minBuyIn = optionalInt(data.minBuyIn, defaultMinBuyIn);
-  const maxBuyIn = optionalInt(data.maxBuyIn, Math.max(defaultMaxBuyIn, minBuyIn || 0));
-  if (!minBuyIn || !maxBuyIn || minBuyIn < bigBlind || maxBuyIn < minBuyIn) {
-    throw new AppError('Mức buy-in không hợp lệ (tối thiểu phải ≥ Big Blind).', 400, 'INVALID_BUYIN');
-  }
-  if (maxBuyIn > 1_000_000_000) throw new AppError('Mức buy-in quá lớn.', 400, 'INVALID_BUYIN');
+  // Bỏ giới hạn buy-in tối thiểu/tối đa: người chơi tự chọn mức buy-in > 0 và ≤ số dư hiện có.
+  // Hai cột min_buyin/max_buyin trong DB chỉ còn giữ giá trị mặc định để tương thích schema cũ,
+  // KHÔNG dùng để chặn khi ngồi ghế và không hiển thị trên UI.
+  const minBuyIn = defaults.minBuyIn;
+  const maxBuyIn = defaults.maxBuyIn;
 
   let password = typeof data.password === 'string' ? data.password.trim() : '';
   if (password && (password.length < 4 || password.length > 32)) {
@@ -161,6 +158,7 @@ class Room {
     const isVisible = (p) => Boolean(p.revealed) || String(p.userId) === String(viewerId);
     return {
       handNumber: result.handNumber,
+      handId: result.handId || null,
       board: result.board.slice(),
       street: result.street,
       totalPot: result.totalPot,
@@ -433,10 +431,16 @@ class Room {
     this._clearTurnTimer();
 
     const winnerSeats = new Set(result.winners.map((w) => w.seat));
+    // Mã ván duy nhất toàn hệ thống: roomId + số ván + thời điểm bắt đầu (ms)
+    const handId = `r${this.id}-h${result.handNumber}-${Date.parse(result.startedAt) || Date.now()}`;
+    result.handId = handId;
 
     try {
       transaction(() => {
-        stmts.insertHand.run(
+        // Ghi lịch sử ván. INSERT OR IGNORE theo unique index(hand_id): nếu ván này đã được ghi
+        // (ví dụ _handleHandEnded bị gọi lặp do timer/socket) thì changes = 0 → KHÔNG cộng thống kê lần nữa.
+        const info = stmts.insertHand.run(
+          handId,
           this.id,
           result.handNumber,
           this.name,
@@ -446,9 +450,13 @@ class Room {
           result.startedAt,
           result.endedAt
         );
-        for (const p of result.players) {
-          if (p.isBot) continue;
-          stmts.addHandStats.run(winnerSeats.has(p.seat) ? 1 : 0, p.userId);
+        if (Number(info.changes) > 0) {
+          // Chỉ cộng thống kê đúng 1 lần cho mỗi ván: gamesPlayed +1 cho mọi người tham gia,
+          // gamesWon +1 cho người thắng (kể cả chia pot — mỗi người thắng trong winners đều được +1).
+          for (const p of result.players) {
+            if (p.isBot) continue;
+            stmts.addHandStats.run(winnerSeats.has(p.seat) ? 1 : 0, p.userId);
+          }
         }
       });
     } catch (err) {
@@ -558,14 +566,8 @@ class Room {
 
   sit(userId, buyInInput, seatIndexInput = null) {
     const buyIn = parseInteger(buyInInput);
-    if (!buyIn || buyIn <= 0) throw new AppError('Mức buy-in không hợp lệ.', 400, 'INVALID_BUYIN');
-    if (buyIn < this.minBuyIn || buyIn > this.maxBuyIn) {
-      throw new AppError(
-        `Buy-in phải từ ${formatChips(this.minBuyIn)} đến ${formatChips(this.maxBuyIn)} chip.`,
-        400,
-        'BUYIN_OUT_OF_RANGE'
-      );
-    }
+    // Bỏ giới hạn min/max buy-in: chỉ yêu cầu số nguyên dương và không vượt quá số dư hiện có
+    if (!buyIn || buyIn <= 0) throw new AppError('Mức buy-in phải là số nguyên dương.', 400, 'INVALID_BUYIN');
     if (this.engine.findSeatOfUser(userId) !== -1) {
       throw new AppError('Bạn đã ngồi ở bàn này rồi.', 409, 'ALREADY_SEATED');
     }
@@ -599,6 +601,7 @@ class Room {
     try {
       this.engine.addPlayer({
         userId: user.id,
+        username: user.username || null,
         displayName: user.display_name,
         avatar: user.avatar || '♠',
         stack: buyIn,
@@ -1025,6 +1028,36 @@ class RoomManager {
 
     socket.data.roomId = null;
     return result;
+  }
+
+  /**
+   * Đồng bộ hồ sơ (avatar / tên hiển thị) mới cập nhật vào mọi ghế người chơi đang ngồi
+   * ở bất kỳ phòng nào, rồi phát lại trạng thái để ghế, chat bubble, sảnh cập nhật ngay.
+   */
+  syncUserProfile(userId, profile = {}) {
+    let anyChanged = false;
+    for (const room of this.rooms.values()) {
+      if (room.deleted) continue;
+      const idx = room.engine.findSeatOfUser(userId);
+      if (idx === -1) continue;
+      const seat = room.engine.seats[idx];
+      if (!seat) continue;
+      let roomChanged = false;
+      if (profile.avatar && seat.avatar !== profile.avatar) {
+        seat.avatar = profile.avatar;
+        roomChanged = true;
+      }
+      if (profile.displayName && seat.displayName !== profile.displayName) {
+        seat.displayName = profile.displayName;
+        roomChanged = true;
+      }
+      if (roomChanged) {
+        anyChanged = true;
+        room.broadcastState();
+      }
+    }
+    if (anyChanged) this.broadcastLobby();
+    return anyChanged;
   }
 
   /** Gọi khi một socket ngắt kết nối. */

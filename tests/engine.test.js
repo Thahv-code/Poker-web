@@ -22,7 +22,7 @@ function makeEngine({ stacks = [1000, 1000, 1000], blinds = [10, 20] } = {}) {
     turnTimeMs: 30000,
   });
   stacks.forEach((stack, i) => {
-    engine.addPlayer({ userId: i + 1, displayName: `P${i + 1}`, avatar: '♠', stack, seatIndex: i });
+    engine.addPlayer({ userId: i + 1, username: `p${i + 1}`, displayName: `P${i + 1}`, avatar: '♠', stack, seatIndex: i });
   });
   return engine;
 }
@@ -370,4 +370,65 @@ test('all-in ngắn hơn blind vẫn được xử lý và side pot chính xác'
   assert.deepEqual(r.pots[0].eligible, [0, 1, 2]);
   assert.deepEqual(r.pots[1].eligible, [0, 2]);
   assert.equal(engine.seats.filter(Boolean).reduce((s, p) => s + p.stack, 0), 408);
+});
+
+test('kết quả ván có winners đầy đủ username/amountWon và mã ván handKey', () => {
+  const engine = makeEngine({ stacks: [1000, 1000], blinds: [10, 20] });
+  engine.startHand();
+  const res = engine.act(0, 'fold');
+  assert.equal(res.handEnded, true);
+  const r = res.result;
+  assert.ok(r.handKey, 'phải có mã ván duy nhất');
+  assert.equal(r.winners.length, 1);
+  const w = r.winners[0];
+  assert.equal(w.seat, 1);
+  assert.equal(w.username, 'p2');
+  assert.equal(w.displayName, 'P2');
+  assert.equal(w.amount, 30);
+  assert.equal(w.amountWon, 30);
+  assert.equal(typeof w.handName === 'string' || w.handName === null, true);
+});
+
+test('ván mới reset toàn bộ cờ all-in/fold/cược/nhãn của mọi người chơi (không kẹt ALL-IN)', () => {
+  // 3 người: seat0/seat1 còn chip sau ván, seat2 all-in thua → ván 2 vẫn bắt đầu
+  const engine = makeEngine({ stacks: [1000, 1000, 100], blinds: [10, 20] });
+  const popOrder = [
+    'As', 'Ks', 'Ah', // hole: seat1, seat2, seat0 (thứ tự chia từ SB)
+    'Ac', 'Qs', 'Qh',
+    '2c', '3d', '7h', '9s', 'Kd',
+  ];
+  engine.startHand({ deck: deckWithPopOrder(popOrder) });
+  // seat0 raise 100, seat1 call, seat2 all-in (chỉ còn 80) → sang flop, A/B check hết board
+  engine.act(0, 'raise', 100);
+  engine.act(1, 'call');
+  const allin = engine.act(2, 'allin');
+  assert.equal(allin.handEnded, false);
+  assert.equal(engine.hand.street, 'flop');
+  assert.equal(engine.seats[2].allIn, true);
+  let end = null;
+  for (const seat of [1, 0, 1, 0, 1, 0]) end = engine.act(seat, 'check');
+  assert.equal(end.handEnded, true);
+  // Ngay sau khi kết thúc, cờ allIn/bet/committed/inHand đã được dọn
+  for (const p of engine.seats.filter(Boolean)) {
+    assert.equal(p.allIn, false);
+    assert.equal(p.inHand, false);
+    assert.equal(p.bet, 0);
+    assert.equal(p.committed, 0);
+  }
+
+  // Ván 2: mọi cờ của ván trước phải được reset (folded/lastAction/allIn/bet/committed)
+  const start2 = engine.startHand();
+  assert.equal(start2.started, true);
+  for (const p of engine.seats.filter(Boolean)) {
+    assert.equal(p.allIn, false);
+    assert.equal(p.folded, false);
+    // lastAction chỉ được là nhãn blind mới (SB/BB), không sót 'allin'/'raise'/'call'/'fold' cũ
+    assert.ok(p.lastAction === null || p.lastAction === 'SB' || p.lastAction === 'BB', `lastAction=${p.lastAction}`);
+    assert.equal(p.inHand, p.stack > 0);
+  }
+  assert.equal(engine.seats[2].inHand, false, 'người hết chip không được chia bài');
+  // Chỉ SB/BB đã đặt cược đầu ván, không sót cược cũ
+  assert.equal(engine.totalPot(), 30);
+  assert.ok(engine.hand.currentTurnSeat !== null);
+  assert.equal(engine.getLegalActions(engine.hand.currentTurnSeat) !== null, true);
 });

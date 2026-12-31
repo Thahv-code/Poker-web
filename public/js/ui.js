@@ -57,6 +57,25 @@
     return `<svg class="icon ${extraClass}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
   }
 
+  /** Avatar dạng ảnh (URL http(s) hoặc data URL JPEG/PNG/WebP đã crop 1:1) hay emoji. */
+  function isImageAvatar(value) {
+    if (typeof value !== 'string') return false;
+    return /^(https?:\/\/|data:image\/(?:jpeg|png|webp);base64,)/i.test(value.trim());
+  }
+
+  /**
+   * Render nội dung avatar dùng chung cho mọi nơi (header, ghế, chat bubble, hồ sơ, BXH, admin).
+   * Ảnh được đặt trong khung vuông 1:1 (CSS aspect-ratio + object-fit: cover) ở container cha.
+   */
+  function avatarHtml(value, opts = {}) {
+    const v = value === null || value === undefined ? '' : String(value).trim();
+    const fallback = opts.fallback || '♠';
+    if (isImageAvatar(v)) {
+      return `<img class="avatar-img${opts.className ? ' ' + esc(opts.className) : ''}" src="${esc(v)}" alt="${esc(opts.alt || '')}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`;
+    }
+    return esc(v || fallback);
+  }
+
   const chipFormatter = new Intl.NumberFormat('vi-VN');
 
   /** Định dạng đầy đủ: 1500 → 1.500 */
@@ -260,6 +279,8 @@
   window.UI = {
     esc,
     icon,
+    isImageAvatar,
+    avatarHtml,
     formatChips,
     compactChips,
     formatTime,

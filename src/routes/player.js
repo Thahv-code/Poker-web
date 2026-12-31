@@ -57,7 +57,8 @@ function createPlayerRouter({ roomManager }) {
         balance: Number(row.balance),
         totalHands,
         handsWon,
-        winRate: totalHands > 0 ? Math.round((handsWon / totalHands) * 1000) / 10 : 0,
+        // Tỷ lệ thắng làm tròn thành số nguyên phần trăm (thống nhất với sanitizeUser / Hồ sơ)
+        winRate: totalHands > 0 ? Math.round((handsWon / totalHands) * 100) : 0,
         isLocked: Boolean(row.is_locked),
         isMe: row.id === req.user.id,
       };
@@ -89,21 +90,28 @@ function createPlayerRouter({ roomManager }) {
         } catch (_) {
           return null;
         }
-        const me = summary.players.find((p) => String(p.userId) === String(req.user.id)) || null;
+        const players = Array.isArray(summary.players) ? summary.players : [];
+        const me = players.find((p) => String(p.userId) === String(req.user.id)) || null;
         // Ẩn bài tẩy của đối thủ nếu họ không lật bài ở showdown
         const sanitized = {
           ...summary,
+          handId: row.hand_id || summary.handId || null,
           winners: (summary.winners || []).map((w) => ({
             ...w,
-            holeCards: w.revealed || String(w.userId) === String(req.user.id) ? w.holeCards : [],
+            // Thống nhất tên field người thắng + số chip thắng giữa Node / serverless / UI
+            uid: w.uid ?? w.userId ?? null,
+            amount: Number(w.amount ?? w.amountWon ?? 0),
+            amountWon: Number(w.amountWon ?? w.amount ?? 0),
+            holeCards: w.revealed || String(w.userId) === String(req.user.id) ? w.holeCards || [] : [],
           })),
-          players: (summary.players || []).map((p) => ({
+          players: players.map((p) => ({
             ...p,
-            holeCards: p.revealed || String(p.userId) === String(req.user.id) ? p.holeCards : [],
+            holeCards: p.revealed || String(p.userId) === String(req.user.id) ? p.holeCards || [] : [],
           })),
         };
         return {
           id: row.id,
+          handId: row.hand_id || summary.handId || null,
           roomId: row.room_id,
           roomName: row.room_name,
           handNumber: row.hand_number,

@@ -170,7 +170,7 @@
     state.user = user;
     $('admin-login').classList.add('hidden');
     $('admin-app').classList.remove('hidden');
-    $('admin-avatar').textContent = user.avatar || '♠';
+    $('admin-avatar').innerHTML = UI.avatarHtml(user.avatar || '♠');
     $('admin-name').textContent = user.displayName || user.username;
     renderTabs();
     renderTab();
@@ -327,7 +327,7 @@
         return `<tr class="${u.isLocked ? 'is-locked-row' : ''}">
           <td>
             <div class="user-cell">
-              <span class="avatar avatar-sm">${esc(u.avatar || '♠')}</span>
+              <span class="avatar avatar-sm">${UI.avatarHtml(u.avatar || '♠')}</span>
               <div class="user-cell-info">
                 <strong title="${esc(u.displayName)}">${esc(u.displayName)}</strong>
                 <span title="@${esc(u.username)} · ${esc(u.email)}">@${esc(u.username)} · ${esc(u.email)}</span>
@@ -575,7 +575,7 @@
       </div>
       <div class="admin-room-stats">
         <div class="admin-room-stat"><span>Pot hiện tại</span><strong>${fmt(r.totalPot || 0)}</strong></div>
-        <div class="admin-room-stat"><span>Buy-in</span><strong title="${fmt(r.minBuyIn)} – ${fmt(r.maxBuyIn)} chip">${UI.compactChips(r.minBuyIn)}–${UI.compactChips(r.maxBuyIn)}</strong></div>
+        <div class="admin-room-stat"><span>Buy-in</span><strong title="Người chơi tự chọn mức buy-in theo số dư hiện có">Tự chọn</strong></div>
         <div class="admin-room-stat"><span>Trong ván</span><strong>${fmt(r.inHandCount || 0)}/${seated.length}</strong></div>
       </div>
       <div class="admin-room-seats">${seatsHtml}</div>
@@ -678,7 +678,7 @@
       </div>
       <form class="modal-form" id="adjust-form" novalidate>
         <div class="adjust-target">
-          <span class="avatar">${esc(u.avatar || '♠')}</span>
+          <span class="avatar">${UI.avatarHtml(u.avatar || '♠')}</span>
           <div class="adjust-target-info">
             <strong>${esc(u.displayName)}</strong>
             <span>@${esc(u.username)} · ID #${u.id} · ${esc(u.email)}</span>
@@ -908,7 +908,7 @@
       </div>
       <form class="modal-form" id="reset-form" novalidate>
         <div class="adjust-target">
-          <span class="avatar">${esc(u.avatar || '♠')}</span>
+          <span class="avatar">${UI.avatarHtml(u.avatar || '♠')}</span>
           <div class="adjust-target-info">
             <strong>${esc(u.displayName)}</strong>
             <span>@${esc(u.username)} · ID #${u.id} · ${esc(u.email)}</span>

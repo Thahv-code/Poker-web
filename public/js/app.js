@@ -36,6 +36,91 @@
 
   const FOUR_COLOR_KEY = 'poker_fourcolor';
   const CHIP_ICON = '<span class="chip-icon">₵</span>';
+  // Avatar ảnh: đầu vào tối đa 8MB, sau khi crop 1:1 + nén ≤ 256×256 phải ≤ 150KB (khớp server)
+  const AVATAR_INPUT_MAX_BYTES = 8 * 1024 * 1024;
+  const AVATAR_MAX_BYTES = 150 * 1024;
+  const AVATAR_DATA_MAX_LENGTH = Math.ceil((AVATAR_MAX_BYTES * 4) / 3) + 80;
+  const AVATAR_URL_MAX_LENGTH = 500;
+
+  /** Kiểm tra URL ảnh http(s) hợp lệ cho avatar (giống validateAvatar phía server). */
+  function isValidAvatarUrl(value) {
+    if (typeof value !== 'string') return false;
+    const v = value.trim();
+    if (!v || v.length > AVATAR_URL_MAX_LENGTH || /[\s"'<>\\]/.test(v)) return false;
+    try {
+      const u = new URL(v);
+      return u.protocol === 'http:' || u.protocol === 'https:';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /** Đọc File ảnh thành data URL. */
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Không đọc được tệp ảnh.'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  /** Tải ảnh từ data URL / URL để lấy kích thước gốc trước khi crop. */
+  function loadAvatarImage(src) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.decoding = 'async';
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('Không tải được ảnh. Hãy chọn ảnh JPG, PNG hoặc WebP hợp lệ.'));
+      img.src = src;
+    });
+  }
+
+  /**
+   * Crop giữa 1:1 + resize ≤ 256×256 bằng Canvas rồi nén WebP/JPEG tới khi ≤ 150KB.
+   * Đây là bước bắt buộc trước khi lưu DB để avatar luôn vuông, nhẹ và đồng bộ nhanh.
+   */
+  async function fileToSquareAvatar(file) {
+    if (!file || !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      throw new Error('Chỉ nhận ảnh JPG, PNG hoặc WebP.');
+    }
+    if (file.size > AVATAR_INPUT_MAX_BYTES) {
+      throw new Error('Ảnh quá lớn (tối đa 8MB). Hãy chọn ảnh nhỏ hơn.');
+    }
+    const dataUrl = await readFileAsDataUrl(file);
+    const img = await loadAvatarImage(dataUrl);
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (!w || !h) throw new Error('Không đọc được kích thước ảnh.');
+
+    const SIZE = 256;
+    const side = Math.min(w, h);
+    const sx = Math.floor((w - side) / 2);
+    const sy = Math.floor((h - side) / 2);
+    const canvas = document.createElement('canvas');
+    canvas.width = SIZE;
+    canvas.height = SIZE;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Trình duyệt không hỗ trợ xử lý ảnh.');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    // Vẽ phần vuông giữa của ảnh gốc lên canvas 256×256 → crop 1:1 + resize
+    ctx.drawImage(img, sx, sy, side, side, 0, 0, SIZE, SIZE);
+
+    let encoded = '';
+    for (const mime of ['image/webp', 'image/jpeg']) {
+      for (const quality of [0.86, 0.78, 0.7, 0.6, 0.5]) {
+        const candidate = canvas.toDataURL(mime, quality);
+        if (!candidate.startsWith(`data:${mime};base64,`)) continue; // trình duyệt không hỗ trợ định dạng
+        encoded = candidate;
+        if (candidate.length <= AVATAR_DATA_MAX_LENGTH) return candidate;
+      }
+    }
+    if (!encoded || !/^data:image\/(jpeg|png|webp);base64,/.test(encoded) || encoded.length > AVATAR_DATA_MAX_LENGTH) {
+      throw new Error('Ảnh sau khi nén vẫn quá lớn, hãy chọn ảnh khác.');
+    }
+    return encoded;
+  }
 
   // ===========================================================================
   // Firebase Analytics (không bắt buộc — mọi lỗi đều bị bỏ qua để không ảnh hưởng game)
@@ -657,13 +742,13 @@
       <span class="rtdb-pill js-rtdb-pill hidden" role="status"></span>
       <div class="balance-pill" title="Số dư chip khả dụng của bạn">${CHIP_ICON}<small>SỐ DƯ</small><span data-balance>${fmt(u.balance)}</span></div>
       <button type="button" class="user-menu-btn" data-action="toggle-user-menu" aria-haspopup="true" aria-expanded="false" aria-label="Mở menu người dùng">
-        <span class="avatar avatar-sm">${esc(u.avatar || '♠')}</span>
+        <span class="avatar avatar-sm">${UI.avatarHtml(u.avatar || '♠')}</span>
         <span class="user-name">${esc(u.displayName)}</span>
         ${icon('chevronDown', 14)}
       </button>
       <div class="user-menu hidden" id="user-menu" role="menu">
         <div class="user-menu-head">
-          <span class="avatar">${esc(u.avatar || '♠')}</span>
+          <span class="avatar">${UI.avatarHtml(u.avatar || '♠')}</span>
           <div>
             <strong>${esc(u.displayName)}</strong>
             <span>@${esc(u.username)} · ${u.role === 'admin' ? 'Quản trị viên' : 'Người chơi'}</span>
@@ -720,6 +805,12 @@
     const root = $('lobby-hero');
     const u = state.user;
     if (!root || !u) return;
+    // Đọc thống nhất tên field giữa Node (totalHands/handsWon) và serverless (alias gamesPlayed/gamesWon)
+    const totalHands = Number(u.totalHands ?? u.gamesPlayed ?? (u.stats && u.stats.handsPlayed) ?? 0) || 0;
+    const handsWon = Number(u.handsWon ?? u.gamesWon ?? (u.stats && u.stats.handsWon) ?? 0) || 0;
+    const winRate = u.winRate !== undefined && u.winRate !== null
+      ? Number(u.winRate) || 0
+      : totalHands > 0 ? Math.round((handsWon / totalHands) * 100) : 0;
     root.innerHTML = `
       <div class="lobby-hero">
         <div>
@@ -738,15 +829,15 @@
         </div>
         <div class="stat-card">
           <span class="stat-icon green">${icon('play', 20)}</span>
-          <div class="stat-info"><span>Tổng ván đã chơi</span><strong>${fmt(u.totalHands || 0)}</strong><small>${fmt(u.handsWon || 0)} ván thắng</small></div>
+          <div class="stat-info"><span>Tổng ván đã chơi</span><strong>${fmt(totalHands)}</strong><small>${fmt(handsWon)} ván thắng</small></div>
         </div>
         <div class="stat-card">
           <span class="stat-icon blue">${icon('trophy', 20)}</span>
-          <div class="stat-info"><span>Tỷ lệ thắng</span><strong>${Number(u.winRate || 0)}%</strong><small>Trên tổng số ván</small></div>
+          <div class="stat-info"><span>Tỷ lệ thắng</span><strong>${winRate}%</strong><small>Trên tổng số ván</small></div>
         </div>
         <div class="stat-card">
           <span class="stat-icon purple">${icon('crown', 20)}</span>
-          <div class="stat-info"><span>Ván thắng</span><strong>${fmt(u.handsWon || 0)}</strong><small>Tích lũy</small></div>
+          <div class="stat-info"><span>Ván thắng</span><strong>${fmt(handsWon)}</strong><small>Tích lũy</small></div>
         </div>
       </div>
     `;
@@ -818,7 +909,7 @@
     let dots = '';
     for (let i = 0; i < r.maxSeats; i += 1) {
       if (i < r.seatedCount) {
-        dots += `<span class="seat-dot filled" title="Đã có người">${esc(avatars[i] || '♠')}</span>`;
+        dots += `<span class="seat-dot filled" title="Đã có người">${UI.avatarHtml(avatars[i] || '♠')}</span>`;
       } else {
         dots += '<span class="seat-dot empty" title="Ghế trống">+</span>';
       }
@@ -843,8 +934,7 @@
         ${privateTag}
       </div>
       <div class="room-meta">
-        <div class="room-meta-item"><span>Buy-in tối thiểu</span><strong>${fmt(r.minBuyIn)}</strong></div>
-        <div class="room-meta-item"><span>Buy-in tối đa</span><strong>${fmt(r.maxBuyIn)}</strong></div>
+        <div class="room-meta-item"><span>Buy-in</span><strong>Tự chọn theo số dư</strong></div>
       </div>
       <div class="room-seats-row">
         <div class="seat-dots">${dots}</div>
@@ -898,10 +988,11 @@
   // ------------------------------ Lịch sử ------------------------------
 
   function historyItemHtml(h) {
-    const winners = (h.summary && h.summary.winners) || [];
+    // Thống nhất đọc winners từ summary (Node & serverless đều trả shape này), fallback bản ghi cũ
+    const winners = (h.summary && h.summary.winners) || h.winners || [];
     const winnerText = winners.length
       ? `Thắng: ${winners
-          .map((w) => `${esc(w.displayName)}${w.handName ? ` (${esc(w.handName)})` : ''} +${fmt(w.amount)}`)
+          .map((w) => `${esc(w.displayName || w.username || 'Người chơi')}${w.handName ? ` (${esc(w.handName)})` : ''} +${fmt(w.amount ?? w.amountWon ?? 0)}`)
           .join(', ')}`
       : 'Không có người thắng';
     const net = h.me ? Number(h.me.net) : 0;
@@ -982,7 +1073,7 @@
                 <td><span class="rank-badge ${p.rank <= 3 ? 'rank-' + p.rank : ''}">${p.rank}</span></td>
                 <td>
                   <div class="player-cell">
-                    <span class="avatar avatar-sm">${esc(p.avatar || '♠')}</span>
+                    <span class="avatar avatar-sm">${UI.avatarHtml(p.avatar || '♠')}</span>
                     <div class="player-cell-info">
                       <strong>${esc(p.displayName)}${p.isMe ? ' <span class="tag gold">Bạn</span>' : ''}</strong>
                       <span>@${esc(p.username)}${p.isLocked ? ' · Đã khóa' : ''}</span>
@@ -990,9 +1081,9 @@
                   </div>
                 </td>
                 <td class="num num-gold">${fmt(p.balance)}</td>
-                <td class="num">${fmt(p.totalHands)}</td>
-                <td class="num">${fmt(p.handsWon)}</td>
-                <td class="num num-green">${Number(p.winRate)}%</td>
+                <td class="num">${fmt(p.totalHands ?? p.gamesPlayed ?? 0)}</td>
+                <td class="num">${fmt(p.handsWon ?? p.gamesWon ?? 0)}</td>
+                <td class="num num-green">${Number(p.winRate ?? 0)}%</td>
               </tr>`
             )
             .join('')}
@@ -1039,7 +1130,9 @@
     }
     state.currentRoom = res.state;
     state.currentRoomPassword = password || null;
+    // Vào bàn mới: xóa cache lịch sử để lần sau mở tab "Lịch sử ván" ở sảnh sẽ tải lại dữ liệu mới
     state.history = [];
+    state.historyLoaded = false;
     $('table-view').classList.remove('side-open');
     setView('table');
     PokerTable.open(res.state, res.chat);
@@ -1146,7 +1239,9 @@
     unsubscribeRoomRealtime();
     state.currentRoom = null;
     state.currentRoomPassword = null;
+    // Rời bàn: buộc tab "Lịch sử ván" ở sảnh tải lại (tránh hiển thị rỗng do cache cũ)
     state.history = [];
+    state.historyLoaded = false;
     $('table-view').classList.remove('side-open');
     setView('lobby');
     renderHeader();
@@ -1199,35 +1294,31 @@
       UI.toast('Ghế này không còn trống.', 'warning');
       return;
     }
-    const min = Number(s.minBuyIn);
-    const max = Math.min(Number(s.maxBuyIn), balance);
-    if (balance < min) {
-      UI.toast(
-        `Số dư của bạn (${fmt(balance)} chip) không đủ buy-in tối thiểu (${fmt(min)} chip). Hãy đứng dậy ở bàn khác hoặc liên hệ quản trị viên để thêm chip.`,
-        'error'
-      );
+    // Bỏ giới hạn buy-in tối thiểu/tối đa: chỉ cần số nguyên dương và ≤ số dư hiện có
+    if (!Number.isFinite(balance) || balance <= 0) {
+      UI.toast('Bạn không còn chip khả dụng để buy-in. Hãy đứng dậy ở bàn khác hoặc liên hệ quản trị viên để thêm chip.', 'error');
       return;
     }
-    const mid = Math.round((min + max) / 2);
-    let initial = Math.min(max, Math.max(min, Number(s.bigBlind) * 100));
-    initial = Math.max(min, Math.min(max, initial));
+    const bbPreset = Math.min(balance, Math.max(1, Number(s.bigBlind || 20) * 100));
+    const half = Math.max(1, Math.floor(balance / 2));
+    const initial = bbPreset;
 
     const overlay = UI.openModal(`
       <div class="modal-head">
         <div class="modal-icon">${icon('chip', 22)}</div>
         <h3>Ngồi vào bàn</h3>
-        <p>${seatIndex !== null ? `Ghế #${seatIndex + 1} · ` : ''}Buy-in từ ${fmt(s.minBuyIn)} đến ${fmt(s.maxBuyIn)} chip. Chip buy-in được chuyển từ số dư lên bàn.</p>
+        <p>${seatIndex !== null ? `Ghế #${seatIndex + 1} · ` : ''}Tự chọn mức buy-in từ 1 đến toàn bộ số dư hiện có. Chip buy-in được chuyển từ số dư lên bàn.</p>
       </div>
       <form class="modal-form" id="buyin-form" novalidate>
         <div class="buyin-preview"><span>Số dư khả dụng</span><strong>${fmt(balance)} chip</strong></div>
         <label class="field">
           <span>Mức buy-in (chip)</span>
-          <input id="buyin-input" type="number" inputmode="numeric" min="${min}" max="${max}" step="1" value="${initial}" data-autofocus>
+          <input id="buyin-input" type="number" inputmode="numeric" min="1" max="${balance}" step="1" value="${initial}" data-autofocus>
         </label>
         <div class="preset-row" id="buyin-presets">
-          <button type="button" class="preset-chip" data-buyin="min">Tối thiểu · ${fmt(min)}</button>
-          <button type="button" class="preset-chip" data-buyin="mid">Nửa chừng · ${fmt(mid)}</button>
-          <button type="button" class="preset-chip" data-buyin="max">Tối đa · ${fmt(max)}</button>
+          <button type="button" class="preset-chip" data-buyin="half">½ số dư · ${fmt(half)}</button>
+          <button type="button" class="preset-chip" data-buyin="bb">100 BB · ${fmt(bbPreset)}</button>
+          <button type="button" class="preset-chip" data-buyin="all">Toàn bộ số dư · ${fmt(balance)}</button>
         </div>
         <div class="buyin-preview"><span>Còn lại sau buy-in</span><strong id="buyin-remain">${fmt(balance - initial)} chip</strong></div>
         <div class="form-error hidden" id="buyin-error" role="alert"></div>
@@ -1250,7 +1341,8 @@
     };
     const update = () => {
       const v = readValue();
-      const valid = v !== null && v >= min && v <= max;
+      // Chỉ yêu cầu > 0 và không vượt quá số dư hiện có
+      const valid = v !== null && v >= 1 && v <= balance;
       remain.textContent = valid ? `${fmt(balance - v)} chip` : '—';
       submit.disabled = !valid;
       if (!valid) hideFormError('buyin-error');
@@ -1260,7 +1352,7 @@
       const btn = e.target.closest('[data-buyin]');
       if (!btn) return;
       const kind = btn.dataset.buyin;
-      input.value = String(kind === 'min' ? min : kind === 'max' ? max : mid);
+      input.value = String(kind === 'all' ? balance : kind === 'bb' ? bbPreset : half);
       update();
     });
     update();
@@ -1269,8 +1361,8 @@
       e.preventDefault();
       hideFormError('buyin-error');
       const buyIn = readValue();
-      if (buyIn === null || buyIn < min || buyIn > max) {
-        showFormError('buyin-error', `Mức buy-in phải là số nguyên từ ${fmt(min)} đến ${fmt(max)} chip.`);
+      if (buyIn === null || buyIn < 1 || buyIn > balance) {
+        showFormError('buyin-error', `Mức buy-in phải là số nguyên từ 1 đến ${fmt(balance)} chip (số dư hiện có).`);
         return;
       }
       UI.setButtonLoading(submit, true, 'Đang ngồi vào bàn...');
@@ -1320,8 +1412,8 @@
     const defaultName = `Bàn của ${state.user.displayName}`.slice(0, 40);
 
     // Form tối giản: chỉ còn tên bàn, số ghế và mật khẩu (tùy chọn).
-    // Mức cược (SB/BB) và buy-in dùng mặc định cố định phía server: SB 10 / BB 20,
-    // buy-in 1.000 – 4.000 chip (server vẫn chấp nhận giá trị tùy chỉnh qua API).
+    // Mức cược (SB/BB) dùng mặc định cố định phía server: SB 10 / BB 20.
+    // Buy-in không còn giới hạn tối thiểu/tối đa — người chơi tự chọn theo số dư khi ngồi ghế.
     const overlay = UI.openModal(`
       <div class="modal-head">
         <div class="modal-icon">${icon('plus', 22)}</div>
@@ -1346,7 +1438,7 @@
           </label>
         </div>
         <div class="room-defaults-note">
-          <span>${icon('chip', 14)} Mức cược mặc định: SB ${fmt(10)} / BB ${fmt(20)} · Buy-in ${fmt(1000)} – ${fmt(4000)} chip</span>
+          <span>${icon('chip', 14)} Mức cược mặc định: SB ${fmt(10)} / BB ${fmt(20)} · Buy-in tự chọn theo số dư khi ngồi ghế</span>
         </div>
         <div class="form-error hidden" id="cr-error" role="alert"></div>
         <div class="modal-actions">
@@ -1408,26 +1500,39 @@
     const u = state.user;
     if (!u) return;
     let selectedAvatar = u.avatar || '♠';
+    const initialIsEmoji = AVATARS.includes(selectedAvatar);
     const overlay = UI.openModal(`
       <div class="modal-head">
         <h3>Hồ sơ cá nhân</h3>
-        <p>Tùy chỉnh tên hiển thị và avatar xuất hiện trên bàn chơi.</p>
+        <p>Tùy chỉnh tên hiển thị và avatar xuất hiện trên bàn chơi, chat, hồ sơ và bảng xếp hạng.</p>
       </div>
       <form class="modal-form" id="profile-form" novalidate>
         <div class="profile-head">
-          <span class="avatar avatar-lg" id="profile-avatar-preview">${esc(selectedAvatar)}</span>
+          <span class="avatar avatar-lg avatar-preview" id="profile-avatar-preview">${UI.avatarHtml(selectedAvatar)}</span>
           <div>
             <h3>${esc(u.displayName)}</h3>
             <p>@${esc(u.username)} · ${u.role === 'admin' ? 'Quản trị viên' : 'Người chơi'}</p>
           </div>
         </div>
         <div class="field">
-          <span>Avatar</span>
+          <span>Avatar có sẵn</span>
           <div class="avatar-picker" id="avatar-picker">
             ${AVATARS.map(
               (a) => `<button type="button" class="avatar-option ${a === selectedAvatar ? 'selected' : ''}" data-avatar="${a}" aria-label="Chọn avatar ${a}">${a}</button>`
             ).join('')}
           </div>
+        </div>
+        <div class="field">
+          <span>Ảnh đại diện từ máy / điện thoại</span>
+          <div class="avatar-upload-row">
+            <label class="btn btn-ghost btn-sm avatar-upload-btn">
+              ${icon('plus', 14)} Tải ảnh lên
+              <input id="avatar-file" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+            </label>
+            <input id="avatar-url" type="url" class="avatar-url-input" maxlength="${AVATAR_URL_MAX_LENGTH}" placeholder="Hoặc dán URL ảnh https://..." aria-label="URL ảnh đại diện">
+            <button type="button" class="btn btn-ghost btn-sm" id="avatar-url-apply">Dùng URL</button>
+          </div>
+          <div class="avatar-hint">Chỉ nhận JPG, PNG, WebP (tối đa 8MB). Ảnh được tự động cắt vuông giữa 1:1, thu nhỏ ≤ 256×256 và nén trước khi lưu.</div>
         </div>
         <label class="field">
           <span>Tên hiển thị</span>
@@ -1441,12 +1546,72 @@
       </form>
     `);
 
+    const previewEl = overlay.querySelector('#profile-avatar-preview');
+    const urlInput = overlay.querySelector('#avatar-url');
+    if (!initialIsEmoji && UI.isImageAvatar(selectedAvatar) && /^https?:/i.test(selectedAvatar)) urlInput.value = selectedAvatar;
+
+    // Cập nhật khung xem trước 1:1 (emoji hoặc ảnh crop giữa bằng object-fit: cover)
+    const renderPreview = () => {
+      previewEl.innerHTML = UI.avatarHtml(selectedAvatar);
+      const img = previewEl.querySelector('img');
+      if (img) {
+        img.addEventListener('error', () => {
+          showFormError('profile-error', 'Không tải được ảnh từ URL này. Hãy kiểm tra lại liên kết ảnh.');
+        }, { once: true });
+      }
+    };
+    const clearEmojiSelection = () => {
+      overlay.querySelectorAll('.avatar-option').forEach((b) => b.classList.remove('selected'));
+    };
+
     overlay.querySelector('#avatar-picker').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-avatar]');
       if (!btn) return;
       selectedAvatar = btn.dataset.avatar;
+      urlInput.value = '';
       overlay.querySelectorAll('.avatar-option').forEach((b) => b.classList.toggle('selected', b.dataset.avatar === selectedAvatar));
-      overlay.querySelector('#profile-avatar-preview').textContent = selectedAvatar;
+      renderPreview();
+    });
+
+    // Tải ảnh từ máy/điện thoại → crop giữa 1:1 + resize ≤ 256×256 + nén ≤ 150KB
+    const fileInput = overlay.querySelector('#avatar-file');
+    fileInput.addEventListener('change', async () => {
+      const file = fileInput.files && fileInput.files[0];
+      fileInput.value = '';
+      if (!file) return;
+      hideFormError('profile-error');
+      try {
+        const dataUrl = await fileToSquareAvatar(file);
+        selectedAvatar = dataUrl;
+        urlInput.value = '';
+        clearEmojiSelection();
+        renderPreview();
+      } catch (err) {
+        showFormError('profile-error', err.message || 'Không thể xử lý ảnh đại diện.');
+      }
+    });
+
+    // Dán URL ảnh hợp lệ (http/https, ≤ 500 ký tự)
+    overlay.querySelector('#avatar-url-apply').addEventListener('click', () => {
+      hideFormError('profile-error');
+      const raw = urlInput.value.trim();
+      if (!raw) {
+        showFormError('profile-error', 'Vui lòng dán URL ảnh (bắt đầu bằng http:// hoặc https://).');
+        return;
+      }
+      if (!isValidAvatarUrl(raw)) {
+        showFormError('profile-error', 'URL ảnh không hợp lệ. Chỉ nhận liên kết http(s) tối đa 500 ký tự.');
+        return;
+      }
+      selectedAvatar = raw;
+      clearEmojiSelection();
+      renderPreview();
+    });
+    urlInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        overlay.querySelector('#avatar-url-apply').click();
+      }
     });
 
     overlay.querySelector('#profile-form').addEventListener('submit', async (e) => {
